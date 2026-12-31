@@ -7,7 +7,38 @@
 
 **Aegis EDR (AntivirusLab)** es un motor Antivirus y EDR **100% libre y de código abierto** bajo licencia **Apache 2.0**, escrito íntegramente en **Rust (Edition 2024)** con enfoque *Zero-Trust Parsing*, seguridad de memoria (`unsafe_code = "forbid"`), alta velocidad paralela y cero dependencias propietarias.
 
-Diseñado con prioridad en **Linux** y arquitectura modular extensible a **Windows**, Aegis combina firmas nativas `yara-x`, análisis criptográfico y de entropía en una sola pasada, inspección estructural de binarios `ELF`/`PE`, descompresión recursiva protegida contra *zip bombs*, bóveda de cuarentena cifrada con `ChaCha20-Poly1305` y catálogo local persistente en SQLite modo `WAL`.
+Diseñado con prioridad en **Linux** y arquitectura modular extensible a **Windows**, Aegis combina firmas nativas `yara-x`, análisis criptográfico y de entropía en una sola pasada, inspección estructural de binarios `ELF`/`PE`/`Mach-O`, descompresión recursiva protegida contra *zip bombs*, bóveda de cuarentena cifrada con `ChaCha20-Poly1305` y catálogo local persistente en SQLite modo `WAL`.
+
+---
+
+## Descargar e Instalar (Para cualquier usuario)
+
+No necesitas compilar código ni instalar Rust. Descarga el paquete para tu sistema operativo desde [**GitHub Releases (última versión)**](https://github.com/jeremy-sud/antiviruslab/releases/latest):
+
+| Sistema Operativo | Enlace directo (`v1.0.0` LTS) | Cómo instalar |
+| :--- | :--- | :--- |
+| **Windows 10 / 11 (64 bits)** | [Descargar instalador `.msi`](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.0.0/aegis-edr-v1.0.0-x86_64-windows.msi) · [Portátil `.zip`](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.0.0/aegis-edr-v1.0.0-x86_64-pc-windows-msvc.zip) | Haz doble clic en el `.msi` y sigue el asistente. |
+| **Ubuntu / Debian / Linux Mint** | [Descargar paquete `.deb`](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.0.0/aegis-edr_1.0.0_amd64.deb) | `sudo apt install ./aegis-edr_1.0.0_amd64.deb` |
+| **Fedora / RHEL / Rocky** | [Descargar paquete `.rpm`](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.0.0/aegis-edr-1.0.0-1.x86_64.rpm) | `sudo dnf install ./aegis-edr-1.0.0-1.x86_64.rpm` |
+| **Cualquier Linux (`x86_64` estático)** | [Descargar `.tar.gz` (`musl`)](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.0.0/aegis-edr-v1.0.0-x86_64-unknown-linux-musl.tar.gz) | Descomprime y ejecuta `./av-ui` |
+
+> **Verificación de integridad:** todos los archivos incluyen checksums en [`SHA256SUMS.txt`](https://github.com/jeremy-sud/antiviruslab/releases/latest/download/SHA256SUMS.txt) y atestación criptográfica **SLSA Build Provenance**.
+
+### Instalación rápida en 1 paso (verifica SHA-256 automáticamente)
+
+**Linux (sin necesidad de `sudo`):**
+```bash
+curl -fsSL https://raw.githubusercontent.com/jeremy-sud/antiviruslab/main/scripts/install.sh | bash
+```
+
+**Windows (PowerShell):**
+```powershell
+irm https://raw.githubusercontent.com/jeremy-sud/antiviruslab/main/scripts/install.ps1 | iex
+```
+
+### Cómo empezar a usarlo
+1. Abre **Aegis Antivirus** desde el menú de aplicaciones (o ejecuta `aegis-antivirus` en Linux / `av-ui` en terminal).
+2. Abre `http://127.0.0.1:8787` en tu navegador: verás de inmediato **"Tu equipo está protegido"**, con la protección automática activa en segundo plano, consumo mínimo de RAM/espacio y botón de **Análisis rápido** en 1 clic.
 
 ---
 

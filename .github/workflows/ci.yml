@@ -45,6 +45,6 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --no-deps
 
-      - name: Validate Linux packaging scripts syntax
+      - name: Validate Linux packaging and installer scripts syntax
         if: runner.os == 'Linux'
-        run: bash -n packaging/linux/build-deb.sh packaging/linux/build-rpm.sh
+        run: bash -n packaging/linux/build-deb.sh packaging/linux/build-rpm.sh scripts/install.sh
