@@ -1,0 +1,48 @@
+# Aegis EDR / AntivirusLab — Daemon Configuration (`aegis.toml`)
+# Licensed under Apache-2.0 (https://github.com/jeremy-sud/antiviruslab)
+
+# Directory containing compiled YARA-X rules (.yar / .yara)
+rules_dir = "/var/lib/aegis/rules"
+
+# Isolated directory for ChaCha20-Poly1305 encrypted quarantine blobs and SQLite WAL catalog
+quarantine_dir = "/var/lib/aegis/quarantine"
+
+# Directories to monitor in real time
+watch_paths = [
+    "/home",
+    "/tmp",
+    "/var/tmp",
+]
+
+# Additional directory prefixes excluded from scanning (quarantine_dir is always excluded)
+exclude_paths = [
+    "/proc",
+    "/sys",
+    "/dev",
+]
+
+# Filesystem monitoring backend:
+# - "auto"     : use Linux fanotify when CAP_SYS_ADMIN is available, fallback to polling otherwise
+# - "fanotify" : require Linux kernel fanotify (fails if unprivileged)
+# - "polling"  : portable unprivileged metadata-diff watcher
+monitor_backend = "auto"
+
+# Linux fanotify mode:
+# - "observe" : non-blocking FAN_CLOSE_WRITE inspection
+# - "enforce" : synchronous FAN_OPEN_PERM interception (blocks malicious opens with FAN_DENY)
+fanotify_mode = "observe"
+
+# Polling cadence in milliseconds (only used by polling backend)
+poll_interval_ms = 500
+
+# Automatically encrypt and isolate files classified as malicious
+auto_quarantine = true
+
+# Bounded tokio event queue capacity for backpressure
+queue_capacity = 512
+
+# Maximum single file size scanned in bytes (default: 100 MiB)
+max_file_size = 104857600
+
+# Bounded in-memory LRU verdict cache capacity (keyed by path + size + mtime + dev + inode)
+verdict_cache_capacity = 8192

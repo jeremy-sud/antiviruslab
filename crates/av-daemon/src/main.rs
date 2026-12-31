@@ -1,13 +1,51 @@
 //! `av-daemon` binary: runs the asynchronous Aegis EDR background scanning service.
+//!
+//! Supports TOML configuration (`--config aegis.toml`), CLI overrides, Linux `fanotify`
+//! with automatic polling fallback, `SIGHUP` live YARA-X rule hot-reload, and graceful
+//! shutdown via `SIGINT`/`SIGTERM`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use av_daemon::{DaemonConfig, DaemonService};
-use clap::Parser;
+use av_monitor::{FanotifyMode, MonitorPreference};
+use clap::{Parser, ValueEnum};
 use tokio::sync::watch;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliMonitorBackend {
+    Auto,
+    Fanotify,
+    Polling,
+}
+
+impl From<CliMonitorBackend> for MonitorPreference {
+    fn from(value: CliMonitorBackend) -> Self {
+        match value {
+            CliMonitorBackend::Auto => Self::Auto,
+            CliMonitorBackend::Fanotify => Self::Fanotify,
+            CliMonitorBackend::Polling => Self::Polling,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum CliFanotifyMode {
+    Observe,
+    Enforce,
+}
+
+impl From<CliFanotifyMode> for FanotifyMode {
+    fn from(value: CliFanotifyMode) -> Self {
+        match value {
+            CliFanotifyMode::Observe => Self::Observe,
+            CliFanotifyMode::Enforce => Self::Enforce,
+        }
+    }
+}
 
 /// Command-line options for the Aegis EDR background daemon.
 #[derive(Debug, Parser)]
@@ -17,33 +55,97 @@ use tracing_subscriber::EnvFilter;
     about = "Aegis EDR asynchronous background scanning daemon"
 )]
 struct DaemonArgs {
+    /// Path to TOML configuration file (e.g., `/etc/aegis/aegis.toml`). CLI flags override file values.
+    #[arg(long, env = "AEGIS_CONFIG")]
+    config: Option<PathBuf>,
+
     /// Directory containing compiled YARA-X rules (`.yar`/`.yara`).
-    #[arg(long, default_value = "rules")]
-    rules: PathBuf,
+    #[arg(long)]
+    rules: Option<PathBuf>,
 
     /// Quarantine vault directory for encrypted isolation and SQLite WAL telemetry.
-    #[arg(long, default_value = "quarantine")]
-    quarantine_dir: PathBuf,
+    #[arg(long)]
+    quarantine_dir: Option<PathBuf>,
 
     /// One or more directories or files to monitor continuously.
-    #[arg(long = "watch", required = true)]
+    #[arg(long = "watch")]
     watch_paths: Vec<PathBuf>,
 
-    /// Filesystem polling interval in milliseconds.
-    #[arg(long, default_value_t = 500)]
-    poll_interval_ms: u64,
+    /// One or more directory prefixes excluded from scanning.
+    #[arg(long = "exclude")]
+    exclude_paths: Vec<PathBuf>,
+
+    /// Filesystem monitor backend (`auto`, `fanotify`, or `polling`).
+    #[arg(long, value_enum)]
+    backend: Option<CliMonitorBackend>,
+
+    /// Linux `fanotify` mode (`observe` or preventive `enforce`).
+    #[arg(long, value_enum)]
+    fanotify_mode: Option<CliFanotifyMode>,
+
+    /// Filesystem polling interval in milliseconds (used by polling backend).
+    #[arg(long)]
+    poll_interval_ms: Option<u64>,
 
     /// Automatically encrypt and isolate files classified as malicious.
-    #[arg(long, default_value_t = false)]
-    auto_quarantine: bool,
+    #[arg(long)]
+    auto_quarantine: Option<bool>,
 
     /// Bounded async event queue capacity.
-    #[arg(long, default_value_t = 256)]
-    queue_capacity: usize,
+    #[arg(long)]
+    queue_capacity: Option<usize>,
 
-    /// Maximum single file size scanned in bytes (default: 100 MiB).
-    #[arg(long, default_value_t = av_core::pipeline::DEFAULT_MAX_FILE_SIZE)]
-    max_file_size: u64,
+    /// Maximum single file size scanned in bytes.
+    #[arg(long)]
+    max_file_size: Option<u64>,
+
+    /// Maximum entries held in the in-memory LRU verdict cache.
+    #[arg(long)]
+    verdict_cache_capacity: Option<usize>,
+}
+
+fn resolve_config(args: DaemonArgs) -> Result<DaemonConfig, String> {
+    let mut cfg = match args.config {
+        Some(ref path) => DaemonConfig::from_toml_file(path).map_err(|e| e.to_string())?,
+        None => DaemonConfig::default(),
+    };
+
+    if let Some(rules) = args.rules {
+        cfg.rules_dir = rules;
+    }
+    if let Some(qdir) = args.quarantine_dir {
+        cfg.quarantine_dir = qdir;
+    }
+    if !args.watch_paths.is_empty() {
+        cfg.watch_paths = args.watch_paths;
+    }
+    if !args.exclude_paths.is_empty() {
+        cfg.exclude_paths.extend(args.exclude_paths);
+    }
+    if let Some(backend) = args.backend {
+        cfg.monitor_backend = backend.into();
+    }
+    if let Some(mode) = args.fanotify_mode {
+        cfg.fanotify_mode = mode.into();
+    }
+    if let Some(poll_ms) = args.poll_interval_ms {
+        cfg.poll_interval_ms = poll_ms;
+    }
+    if let Some(auto_q) = args.auto_quarantine {
+        cfg.auto_quarantine = auto_q;
+    }
+    if let Some(qcap) = args.queue_capacity {
+        cfg.queue_capacity = qcap;
+    }
+    if let Some(max_sz) = args.max_file_size {
+        cfg.max_file_size = max_sz;
+    }
+    if let Some(cache_cap) = args.verdict_cache_capacity {
+        cfg.verdict_cache_capacity = cache_cap;
+    }
+
+    cfg.validate().map_err(|e| e.to_string())?;
+    Ok(cfg)
 }
 
 #[tokio::main]
@@ -57,14 +159,12 @@ async fn main() -> ExitCode {
         .with_target(true)
         .init();
 
-    let config = DaemonConfig {
-        rules_dir: args.rules,
-        quarantine_dir: args.quarantine_dir,
-        watch_paths: args.watch_paths,
-        poll_interval_ms: args.poll_interval_ms,
-        auto_quarantine: args.auto_quarantine,
-        queue_capacity: args.queue_capacity,
-        max_file_size: args.max_file_size,
+    let config = match resolve_config(args) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            error!(error = %err, "invalid daemon configuration");
+            return ExitCode::FAILURE;
+        }
     };
 
     if let Ok(config_json) = serde_json::to_string(&config) {
@@ -72,7 +172,7 @@ async fn main() -> ExitCode {
     }
 
     let service = match DaemonService::new(config) {
-        Ok(svc) => svc,
+        Ok(svc) => Arc::new(svc),
         Err(err) => {
             error!(error = %err, "failed to initialize Aegis daemon");
             return ExitCode::FAILURE;
@@ -80,12 +180,7 @@ async fn main() -> ExitCode {
     };
 
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
-    tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            info!("SIGINT received; initiating graceful daemon shutdown");
-            let _ = shutdown_tx.send(true);
-        }
-    });
+    spawn_signal_handlers(Arc::clone(&service), shutdown_tx);
 
     match service.run(shutdown_rx, None).await {
         Ok(()) => {
@@ -97,4 +192,59 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+#[cfg(unix)]
+fn spawn_signal_handlers(service: Arc<DaemonService>, shutdown_tx: watch::Sender<bool>) {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    // SIGHUP -> hot-reload YARA-X rules and invalidate verdict cache without stopping daemon.
+    let reload_service = Arc::clone(&service);
+    tokio::spawn(async move {
+        let Ok(mut sighup) = signal(SignalKind::hangup()) else {
+            return;
+        };
+        while sighup.recv().await.is_some() {
+            info!("SIGHUP received; hot-reloading YARA-X rules");
+            let svc = Arc::clone(&reload_service);
+            let res = tokio::task::spawn_blocking(move || svc.reload_rules()).await;
+            match res {
+                Ok(Ok(count)) => info!(rules_loaded = count, "SIGHUP rule reload succeeded"),
+                Ok(Err(err)) => {
+                    error!(error = %err, "SIGHUP rule reload failed; keeping previous rules")
+                }
+                Err(err) => error!(error = %err, "SIGHUP reload worker join failure"),
+            }
+        }
+    });
+
+    // SIGINT / SIGTERM -> graceful shutdown.
+    tokio::spawn(async move {
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                info!("SIGINT received; initiating graceful daemon shutdown");
+            }
+            _ = async {
+                if let Some(ref mut term) = sigterm {
+                    term.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                info!("SIGTERM received; initiating graceful daemon shutdown");
+            }
+        }
+        let _ = shutdown_tx.send(true);
+    });
+}
+
+#[cfg(not(unix))]
+fn spawn_signal_handlers(_service: Arc<DaemonService>, shutdown_tx: watch::Sender<bool>) {
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            info!("SIGINT received; initiating graceful daemon shutdown");
+            let _ = shutdown_tx.send(true);
+        }
+    });
 }

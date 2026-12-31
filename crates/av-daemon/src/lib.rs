@@ -1,18 +1,25 @@
 //! `av-daemon`: Asynchronous background scanning daemon library for Aegis EDR.
 //!
-//! Connects [`av_monitor::FileMonitor`] event streams to an asynchronous `tokio` queue,
-//! executes CPU-bound layered scanning (`av-core`) inside `spawn_blocking`, logs
-//! structured telemetry into SQLite WAL, and optionally auto-quarantines malicious files
-//! via [`av_quarantine::QuarantineManager`].
+//! Connects [`av_monitor::FileMonitor`] (native Linux `fanotify` or portable polling fallback)
+//! to a bounded `tokio` event queue, executes CPU-bound layered scanning (`av-core`) inside
+//! `spawn_blocking` accelerated by [`av_core::VerdictCache`], logs structured telemetry into
+//! SQLite WAL, supports live `SIGHUP` rule hot-reloads, and optionally auto-quarantines
+//! malicious files via [`av_quarantine::QuarantineManager`].
 
 pub mod error;
 
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-use av_core::{ScanConfig, ScanEngine, Verdict, YaraEngine};
-use av_monitor::{FileMonitor, MonitorEvent, MonitorEventKind, PollingFileMonitor, WatchConfig};
+use av_core::{
+    CacheStats, DEFAULT_CACHE_CAPACITY, ScanConfig, ScanEngine, Verdict, VerdictCache, YaraEngine,
+};
+use av_monitor::{
+    AccessDecision, FanotifyMode, MonitorEvent, MonitorEventKind, MonitorPreference,
+    PermissionCallback, WatchConfig, select_monitor,
+};
 use av_quarantine::QuarantineManager;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
@@ -20,16 +27,23 @@ use tracing::{error, info, warn};
 
 pub use error::{DaemonError, DaemonResult};
 
-/// Runtime configuration for [`DaemonService`].
+/// Runtime configuration for [`DaemonService`], loadable from `aegis.toml` or CLI flags.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct DaemonConfig {
     /// Directory containing `.yar`/`.yara` YARA-X rules.
     pub rules_dir: PathBuf,
     /// Directory hosting the encrypted quarantine vault and SQLite WAL catalog.
     pub quarantine_dir: PathBuf,
-    /// Paths monitored for file creations and modifications.
+    /// Paths monitored for file creations, modifications, or `FAN_OPEN_PERM` access.
     pub watch_paths: Vec<PathBuf>,
-    /// Polling cadence in milliseconds for the portable monitor backend.
+    /// Additional directory prefixes excluded from scanning (quarantine vault is always excluded).
+    pub exclude_paths: Vec<PathBuf>,
+    /// Preferred filesystem monitoring backend (`auto`, `fanotify`, or `polling`).
+    pub monitor_backend: MonitorPreference,
+    /// Linux `fanotify` operating mode (`observe` or preventive `enforce`).
+    pub fanotify_mode: FanotifyMode,
+    /// Polling cadence in milliseconds when using the portable polling monitor backend.
     pub poll_interval_ms: u64,
     /// When `true`, files classified as [`Verdict::Malicious`] are automatically isolated.
     pub auto_quarantine: bool,
@@ -37,10 +51,42 @@ pub struct DaemonConfig {
     pub queue_capacity: usize,
     /// Maximum single file size in bytes forwarded to deep scanning.
     pub max_file_size: u64,
+    /// Maximum number of file verdicts cached in the in-memory LRU [`VerdictCache`].
+    pub verdict_cache_capacity: usize,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            rules_dir: PathBuf::from("rules"),
+            quarantine_dir: PathBuf::from("quarantine"),
+            watch_paths: Vec::new(),
+            exclude_paths: Vec::new(),
+            monitor_backend: MonitorPreference::Auto,
+            fanotify_mode: FanotifyMode::Observe,
+            poll_interval_ms: 500,
+            auto_quarantine: false,
+            queue_capacity: 256,
+            max_file_size: av_core::pipeline::DEFAULT_MAX_FILE_SIZE,
+            verdict_cache_capacity: DEFAULT_CACHE_CAPACITY,
+        }
+    }
 }
 
 impl DaemonConfig {
-    /// Validates queue capacity, polling cadence, and watch paths.
+    /// Loads and validates a [`DaemonConfig`] from a TOML configuration file (e.g., `aegis.toml`).
+    ///
+    /// Complexity: $O(|file|)$ time and space.
+    pub fn from_toml_file(path: &Path) -> DaemonResult<Self> {
+        let raw = fs::read_to_string(path)?;
+        let config: Self = toml::from_str(&raw).map_err(|err| {
+            DaemonError::InvalidConfig(format!("failed parsing '{}': {err}", path.display()))
+        })?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Validates queue capacity, cache capacity, polling cadence, and watch paths.
     ///
     /// Complexity: $O(1)$ time and space.
     pub fn validate(&self) -> DaemonResult<()> {
@@ -52,6 +98,11 @@ impl DaemonConfig {
         if self.poll_interval_ms == 0 {
             return Err(DaemonError::InvalidConfig(
                 "poll_interval_ms must be strictly positive".to_string(),
+            ));
+        }
+        if self.verdict_cache_capacity == 0 {
+            return Err(DaemonError::InvalidConfig(
+                "verdict_cache_capacity must be strictly positive".to_string(),
             ));
         }
         if self.watch_paths.is_empty() {
@@ -71,6 +122,8 @@ pub enum DaemonAction {
     Clean,
     /// Threat or suspicious artifact was logged to telemetry without isolation.
     AlertOnly,
+    /// File open was actively blocked by Linux `fanotify` (`FAN_DENY`).
+    BlockedAccess,
     /// Malicious file was encrypted and isolated into the quarantine vault.
     Quarantined {
         /// UUID assigned in the SQLite quarantine catalog.
@@ -93,53 +146,67 @@ pub struct ProcessedEvent {
     pub action: DaemonAction,
 }
 
-/// Background scanning daemon coordinating monitoring, incremental rule reloads,
-/// Layer 1-4 scanning, telemetry persistence, and optional auto-quarantine.
+/// Background scanning daemon coordinating monitoring (`fanotify`/`polling`), LRU verdict
+/// caching, incremental rule reloads (`SIGHUP`), telemetry persistence, and optional
+/// auto-quarantine.
 pub struct DaemonService {
     config: DaemonConfig,
     engine: Arc<RwLock<ScanEngine>>,
+    cache: Arc<VerdictCache>,
     quarantine: Arc<QuarantineManager>,
 }
 
 impl DaemonService {
     /// Initializes [`DaemonService`], compiling YARA-X rules from `config.rules_dir`,
-    /// opening the SQLite WAL quarantine vault, and wiring Layer 1 hash reputation lookup.
+    /// creating the LRU [`VerdictCache`], opening the SQLite WAL quarantine vault, and
+    /// wiring Layer 1 hash reputation lookup.
     ///
     /// Complexity: $O(R)$ where $R$ is the total size of YARA-X rules compiled.
     pub fn new(config: DaemonConfig) -> DaemonResult<Self> {
         config.validate()?;
         let quarantine = Arc::new(QuarantineManager::open(&config.quarantine_dir)?);
-        let engine = build_engine(&config, &quarantine)?;
+        let cache = Arc::new(VerdictCache::new(config.verdict_cache_capacity));
+        let engine = build_engine(&config, &quarantine, &cache)?;
 
         info!(
             rules_dir = %config.rules_dir.display(),
             rules_loaded = engine.yara_rule_count(),
             quarantine_dir = %config.quarantine_dir.display(),
+            monitor_backend = ?config.monitor_backend,
+            fanotify_mode = ?config.fanotify_mode,
             auto_quarantine = config.auto_quarantine,
+            cache_capacity = config.verdict_cache_capacity,
             "Aegis daemon service initialized"
         );
 
         Ok(Self {
             config,
             engine: Arc::new(RwLock::new(engine)),
+            cache,
             quarantine,
         })
     }
 
-    /// Incrementally reloads YARA-X rules from disk and atomically swaps the active [`ScanEngine`].
+    /// Incrementally reloads YARA-X rules from disk, atomically swaps the active
+    /// [`ScanEngine`], and invalidates [`VerdictCache`] so stale verdicts are re-scanned.
     ///
     /// Returns the number of compiled rules active after the reload.
     ///
     /// Complexity: $O(R)$ rule compilation time; lock held only for $O(1)$ pointer swap.
     pub fn reload_rules(&self) -> DaemonResult<usize> {
-        let updated = build_engine(&self.config, &self.quarantine)?;
+        let updated = build_engine(&self.config, &self.quarantine, &self.cache)?;
         let count = updated.yara_rule_count();
         let mut guard = self
             .engine
             .write()
             .map_err(|_| DaemonError::TaskJoin("engine RwLock poisoned".to_string()))?;
         *guard = updated;
-        info!(rules_loaded = count, "reloaded YARA-X rules into daemon");
+        let generation = self.cache.invalidate_all();
+        info!(
+            rules_loaded = count,
+            cache_generation = generation,
+            "reloaded YARA-X rules and invalidated verdict cache"
+        );
         Ok(count)
     }
 
@@ -148,6 +215,13 @@ impl DaemonService {
     /// Complexity: $O(1)$ time and space.
     pub fn quarantine(&self) -> Arc<QuarantineManager> {
         Arc::clone(&self.quarantine)
+    }
+
+    /// Returns a point-in-time snapshot of the daemon's LRU [`CacheStats`].
+    ///
+    /// Complexity: $O(1)$ time and space.
+    pub fn cache_stats(&self) -> CacheStats {
+        self.cache.stats()
     }
 
     /// Runs the asynchronous monitor and bounded scan queue loop until `shutdown` signals `true`.
@@ -161,18 +235,62 @@ impl DaemonService {
         mut shutdown: watch::Receiver<bool>,
         observer: Option<mpsc::Sender<ProcessedEvent>>,
     ) -> DaemonResult<()> {
+        let mut exclude_prefixes = self.config.exclude_paths.clone();
+        exclude_prefixes.push(self.config.quarantine_dir.clone());
+
         let watch_cfg = WatchConfig {
             roots: self.config.watch_paths.clone(),
-            exclude_prefixes: vec![self.config.quarantine_dir.clone()],
+            exclude_prefixes,
             poll_interval: Duration::from_millis(self.config.poll_interval_ms),
             recursive: true,
         };
 
-        let monitor: Box<dyn FileMonitor> = Box::new(PollingFileMonitor::new(watch_cfg)?);
+        let decider: Option<PermissionCallback> = if self.config.fanotify_mode
+            == FanotifyMode::Enforce
+        {
+            let engine_ref = Arc::clone(&self.engine);
+            Some(Arc::new(move |path: &Path| {
+                let snapshot = match engine_ref.read() {
+                    Ok(guard) => guard.clone(),
+                    Err(_) => return AccessDecision::Allow,
+                };
+                match snapshot.scan_file(path) {
+                    Ok(report) if report.verdict == Verdict::Malicious => {
+                        warn!(
+                            path = %path.display(),
+                            score = report.score,
+                            threat = %report.primary_threat_name(),
+                            "fanotify enforce mode denying malicious file open"
+                        );
+                        AccessDecision::Deny
+                    }
+                    Ok(_) => AccessDecision::Allow,
+                    Err(err) => {
+                        warn!(
+                            path = %path.display(),
+                            error = %err,
+                            "fanotify enforce scan failed; allowing fail-open to avoid system lockup"
+                        );
+                        AccessDecision::Allow
+                    }
+                }
+            }))
+        } else {
+            None
+        };
+
+        let monitor = select_monitor(
+            watch_cfg,
+            self.config.monitor_backend,
+            self.config.fanotify_mode,
+            decider,
+        )?;
+        let active_backend = monitor.backend_kind();
         let (event_tx, mut event_rx) = mpsc::channel::<MonitorEvent>(self.config.queue_capacity);
         let monitor_handle = monitor.start(event_tx, shutdown.clone());
 
         info!(
+            backend = ?active_backend,
             watch_count = self.config.watch_paths.len(),
             queue_capacity = self.config.queue_capacity,
             "daemon event loop started"
@@ -208,7 +326,6 @@ impl DaemonService {
             }
         }
 
-        // Wait cleanly for monitor task termination.
         match monitor_handle.await {
             Ok(Ok(())) => {}
             Ok(Err(err)) => warn!(error = %err, "monitor exited with warning"),
@@ -234,6 +351,7 @@ impl DaemonService {
         };
         let quarantine = Arc::clone(&self.quarantine);
         let auto_quarantine = self.config.auto_quarantine;
+        let was_denied = event.decision == Some(AccessDecision::Deny);
         let path = event.path;
 
         let processed = tokio::task::spawn_blocking(move || -> DaemonResult<ProcessedEvent> {
@@ -252,6 +370,7 @@ impl DaemonService {
                         quarantine_id: record.id,
                     }
                 }
+                Verdict::Malicious if was_denied => DaemonAction::BlockedAccess,
                 Verdict::Malicious => DaemonAction::AlertOnly,
             };
 
@@ -279,7 +398,11 @@ impl DaemonService {
     }
 }
 
-fn build_engine(config: &DaemonConfig, quarantine: &QuarantineManager) -> DaemonResult<ScanEngine> {
+fn build_engine(
+    config: &DaemonConfig,
+    quarantine: &QuarantineManager,
+    cache: &Arc<VerdictCache>,
+) -> DaemonResult<ScanEngine> {
     let yara = if config.rules_dir.exists() {
         YaraEngine::from_directory(&config.rules_dir)?
     } else {
@@ -291,14 +414,14 @@ fn build_engine(config: &DaemonConfig, quarantine: &QuarantineManager) -> Daemon
         ..ScanConfig::default()
     };
     let reputation = quarantine.reputation_store()?;
-    let engine = ScanEngine::new(yara, scan_cfg)?.with_reputation(reputation);
+    let engine = ScanEngine::new(yara, scan_cfg)?
+        .with_reputation(reputation)
+        .with_verdict_cache(Arc::clone(cache));
     Ok(engine)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     const EICAR_RULE: &str = r#"
@@ -331,14 +454,19 @@ mod tests {
             rules_dir,
             quarantine_dir: vault_dir.clone(),
             watch_paths: vec![watch_dir.clone()],
+            exclude_paths: Vec::new(),
+            monitor_backend: MonitorPreference::Polling,
+            fanotify_mode: FanotifyMode::Observe,
             poll_interval_ms: 25,
             auto_quarantine: true,
             queue_capacity: 64,
             max_file_size: av_core::pipeline::DEFAULT_MAX_FILE_SIZE,
+            verdict_cache_capacity: 128,
         };
 
         let service = Arc::new(DaemonService::new(config)?);
         assert_eq!(service.reload_rules()?, 1);
+        assert_eq!(service.cache_stats().generation, 2);
 
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (obs_tx, mut obs_rx) = mpsc::channel(16);
@@ -346,7 +474,6 @@ mod tests {
         let runner = Arc::clone(&service);
         let handle = tokio::spawn(async move { runner.run(shutdown_rx, Some(obs_tx)).await });
 
-        // Yield briefly so the monitor baseline is captured before dropping files.
         tokio::time::sleep(Duration::from_millis(50)).await;
 
         let threat_path = watch_dir.join("drop_eicar.com");
@@ -364,6 +491,34 @@ mod tests {
 
         let _ = shutdown_tx.send(true);
         handle.await??;
+        Ok(())
+    }
+
+    #[test]
+    fn loads_daemon_config_from_toml() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let cfg_path = dir.path().join("aegis.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+rules_dir = "/etc/aegis/rules"
+quarantine_dir = "/var/lib/aegis/quarantine"
+watch_paths = ["/tmp"]
+exclude_paths = ["/tmp/ignore"]
+monitor_backend = "auto"
+fanotify_mode = "enforce"
+poll_interval_ms = 250
+auto_quarantine = true
+queue_capacity = 512
+verdict_cache_capacity = 8192
+"#,
+        )?;
+
+        let cfg = DaemonConfig::from_toml_file(&cfg_path)?;
+        assert_eq!(cfg.monitor_backend, MonitorPreference::Auto);
+        assert_eq!(cfg.fanotify_mode, FanotifyMode::Enforce);
+        assert_eq!(cfg.verdict_cache_capacity, 8192);
+        assert!(cfg.auto_quarantine);
         Ok(())
     }
 }

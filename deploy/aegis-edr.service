@@ -1,0 +1,39 @@
+[Unit]
+Description=Aegis EDR Real-Time Antivirus & Endpoint Detection Daemon
+Documentation=https://github.com/jeremy-sud/antiviruslab
+After=local-fs.target network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/av-daemon --config /etc/aegis/aegis.toml
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+
+# Least-privilege Linux capability set for fanotify on-access monitoring
+AmbientCapabilities=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH
+
+# Filesystem and process hardening
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+ReadWritePaths=/var/lib/aegis/quarantine /var/lib/aegis/rules
+
+# Note: yara-x uses Wasmtime JIT for rule evaluation, so MemoryDenyWriteExecute must remain off.
+MemoryDenyWriteExecute=no
+
+# Resource ceilings
+LimitNOFILE=65536
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=multi-user.target
