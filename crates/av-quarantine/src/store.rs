@@ -90,6 +90,43 @@ pub struct QuarantineRecord {
     pub restored_path: Option<String>,
 }
 
+/// Persisted Layer 1 hash reputation entry stored in SQLite WAL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HashReputationEntry {
+    /// Lowercase 64-character hexadecimal `SHA-256` or `BLAKE3` digest.
+    pub hash_hex: String,
+    /// Digest algorithm (`sha256` or `blake3`).
+    pub algorithm: String,
+    /// Classification (`allow` or `block`).
+    pub classification: String,
+    /// Human-readable reason (for `allow`) or threat name (for `block`).
+    pub label: String,
+    /// RFC 3339 UTC timestamp of the last update.
+    pub updated_at: String,
+}
+
+/// Input row accepted by bulk CSV/JSON Layer 1 hash reputation imports.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HashImportRow {
+    /// 64-character hexadecimal `SHA-256` or `BLAKE3` digest.
+    pub hash_hex: String,
+    /// Digest algorithm (`sha256` or `blake3`).
+    pub algorithm: String,
+    /// Classification (`allow` or `block`).
+    pub classification: String,
+    /// Reason or threat label associated with the digest.
+    pub label: String,
+}
+
+/// Summary returned after executing a transactional bulk hash reputation import.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HashImportSummary {
+    /// Number of valid rows inserted or updated inside SQLite.
+    pub imported: usize,
+    /// Number of empty or comment lines skipped (always `0` for JSON arrays).
+    pub skipped: usize,
+}
+
 /// Persisted audit record of a completed scan event stored in SQLite telemetry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TelemetryEvent {
@@ -333,6 +370,120 @@ impl QuarantineStore {
         Ok(())
     }
 
+    /// Lists Layer 1 hash reputation entries ordered newest-first, optionally filtered
+    /// by `classification` (`"allow"` or `"block"`).
+    ///
+    /// Complexity: $O(N \log N)$ where $N$ is the number of matching rows.
+    pub fn list_reputation(
+        &self,
+        classification: Option<&str>,
+    ) -> QuarantineResult<Vec<HashReputationEntry>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| QuarantineError::LockPoisoned)?;
+        let mut entries = Vec::new();
+
+        if let Some(filter_raw) = classification {
+            let filter = normalize_classification(filter_raw)?;
+            let mut stmt = conn.prepare(
+                "SELECT hash_hex, algorithm, classification, label, updated_at
+                 FROM hash_reputation
+                 WHERE classification = ?1
+                 ORDER BY updated_at DESC, hash_hex ASC",
+            )?;
+            let rows = stmt.query_map(params![filter], row_to_reputation)?;
+            for row in rows {
+                entries.push(row?);
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT hash_hex, algorithm, classification, label, updated_at
+                 FROM hash_reputation
+                 ORDER BY updated_at DESC, hash_hex ASC",
+            )?;
+            let rows = stmt.query_map([], row_to_reputation)?;
+            for row in rows {
+                entries.push(row?);
+            }
+        }
+
+        Ok(entries)
+    }
+
+    /// Removes a hash digest from the Layer 1 reputation table.
+    ///
+    /// Returns `true` if a matching row was deleted, or `false` if not present.
+    ///
+    /// Complexity: $O(\log N)$ primary-key deletion.
+    pub fn remove_reputation(&self, hash_hex: &str) -> QuarantineResult<bool> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| QuarantineError::LockPoisoned)?;
+        let normalized = hash_hex.trim().to_ascii_lowercase();
+        let deleted = conn.execute(
+            "DELETE FROM hash_reputation WHERE hash_hex = ?1",
+            params![normalized],
+        )?;
+        Ok(deleted > 0)
+    }
+
+    /// Validates and atomically imports a batch of [`HashImportRow`] entries inside a single
+    /// SQLite transaction.
+    ///
+    /// If any row fails validation (invalid hex length, unknown algorithm, or unknown
+    /// classification), the entire transaction is rolled back without partial writes.
+    ///
+    /// Complexity: $O(M \log(N + M))$ for $M$ imported rows.
+    pub fn import_reputation_batch(
+        &self,
+        rows: &[HashImportRow],
+    ) -> QuarantineResult<HashImportSummary> {
+        // Validate every row upfront before acquiring the DB transaction.
+        let mut validated = Vec::with_capacity(rows.len());
+        for (idx, row) in rows.iter().enumerate() {
+            let (hash_hex, algorithm, classification) =
+                validate_reputation_fields(&row.hash_hex, &row.algorithm, &row.classification)
+                    .map_err(|err| {
+                        QuarantineError::InvalidInput(format!("row #{}: {err}", idx + 1))
+                    })?;
+            let label = if row.label.trim().is_empty() {
+                "imported".to_string()
+            } else {
+                row.label.trim().to_string()
+            };
+            validated.push((hash_hex, algorithm, classification, label));
+        }
+
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| QuarantineError::LockPoisoned)?;
+        let tx = conn.transaction()?;
+        let now = Utc::now().to_rfc3339();
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO hash_reputation (hash_hex, algorithm, classification, label, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(hash_hex) DO UPDATE SET
+                     algorithm = excluded.algorithm,
+                     classification = excluded.classification,
+                     label = excluded.label,
+                     updated_at = excluded.updated_at",
+            )?;
+            for (hash_hex, algorithm, classification, label) in &validated {
+                stmt.execute(params![hash_hex, algorithm, classification, label, now])?;
+            }
+        }
+        tx.commit()?;
+
+        Ok(HashImportSummary {
+            imported: validated.len(),
+            skipped: 0,
+        })
+    }
+
     /// Persists a structured scan telemetry event into SQLite WAL storage.
     ///
     /// Complexity: $O(\log N)$ insertion time.
@@ -507,6 +658,115 @@ fn configure_and_migrate(conn: &Connection) -> QuarantineResult<()> {
     Ok(())
 }
 
+/// Parses CSV lines (`hash_hex,algorithm,classification,label`) into [`HashImportRow`] items.
+///
+/// Blank lines, `#` comments, and an optional header starting with `hash_hex` are skipped.
+///
+/// Complexity: $O(|content|)$ time and space.
+pub fn parse_reputation_csv(content: &str) -> QuarantineResult<(Vec<HashImportRow>, usize)> {
+    let mut rows = Vec::new();
+    let mut skipped = 0usize;
+
+    for (line_idx, raw_line) in content.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            skipped = skipped.saturating_add(1);
+            continue;
+        }
+        if line_idx == 0 && line.to_ascii_lowercase().starts_with("hash_hex,") {
+            skipped = skipped.saturating_add(1);
+            continue;
+        }
+
+        let mut parts = line.splitn(4, ',');
+        let Some(hash_hex) = parts.next() else {
+            return Err(QuarantineError::InvalidInput(format!(
+                "CSV line {}: missing hash_hex column",
+                line_idx + 1
+            )));
+        };
+        let Some(algorithm) = parts.next() else {
+            return Err(QuarantineError::InvalidInput(format!(
+                "CSV line {}: missing algorithm column",
+                line_idx + 1
+            )));
+        };
+        let Some(classification) = parts.next() else {
+            return Err(QuarantineError::InvalidInput(format!(
+                "CSV line {}: missing classification column",
+                line_idx + 1
+            )));
+        };
+        let label = parts.next().unwrap_or("").trim().trim_matches('"');
+
+        rows.push(HashImportRow {
+            hash_hex: hash_hex.trim().trim_matches('"').to_string(),
+            algorithm: algorithm.trim().trim_matches('"').to_string(),
+            classification: classification.trim().trim_matches('"').to_string(),
+            label: label.to_string(),
+        });
+    }
+
+    Ok((rows, skipped))
+}
+
+/// Parses a JSON array of [`HashImportRow`] objects.
+///
+/// Complexity: $O(|content|)$ time and space.
+pub fn parse_reputation_json(content: &str) -> QuarantineResult<Vec<HashImportRow>> {
+    Ok(serde_json::from_str(content)?)
+}
+
+/// Validates a 64-character hex digest (`sha256` or `blake3`) and classification (`allow` or `block`).
+///
+/// Complexity: $O(1)$ time and space.
+pub fn validate_reputation_fields(
+    hash_hex: &str,
+    algorithm: &str,
+    classification: &str,
+) -> QuarantineResult<(String, String, String)> {
+    let digest = hash_hex.trim().to_ascii_lowercase();
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(QuarantineError::InvalidInput(format!(
+            "hash digest must be 64 hexadecimal characters (got {} chars)",
+            digest.len()
+        )));
+    }
+    let algo = normalize_algorithm(algorithm)?;
+    let class = normalize_classification(classification)?;
+    Ok((digest, algo, class))
+}
+
+fn normalize_algorithm(raw: &str) -> QuarantineResult<String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "sha256" | "sha-256" => Ok("sha256".to_string()),
+        "blake3" => Ok("blake3".to_string()),
+        other => Err(QuarantineError::InvalidInput(format!(
+            "unsupported hash algorithm '{other}' (expected 'sha256' or 'blake3')"
+        ))),
+    }
+}
+
+fn normalize_classification(raw: &str) -> QuarantineResult<String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "allow" | "allowlist" => Ok("allow".to_string()),
+        "block" | "blocklist" => Ok("block".to_string()),
+        other => Err(QuarantineError::InvalidInput(format!(
+            "unsupported classification '{other}' (expected 'allow' or 'block')"
+        ))),
+    }
+}
+
+fn row_to_reputation(row: &rusqlite::Row<'_>) -> rusqlite::Result<HashReputationEntry> {
+    Ok(HashReputationEntry {
+        hash_hex: row.get(0)?,
+        algorithm: row.get(1)?,
+        classification: row.get(2)?,
+        label: row.get(3)?,
+        updated_at: row.get(4)?,
+    })
+}
+
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<QuarantineRecord> {
     let size_raw: i64 = row.get(5)?;
     let score_raw: i64 = row.get(8)?;
@@ -557,6 +817,51 @@ mod tests {
             }
         );
         assert_eq!(store.lookup("1111", "2222")?, HashReputation::Unknown);
+        Ok(())
+    }
+
+    #[test]
+    fn bulk_csv_and_json_import_list_and_remove_work() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let store = QuarantineStore::open(&dir.path().join("catalog.db"))?;
+
+        let h1 = "a".repeat(64);
+        let h2 = "b".repeat(64);
+        let csv = format!(
+            "hash_hex,algorithm,classification,label\n# comment\n{h1},sha256,allow,Trusted Tool\n{h2},blake3,block,Trojan.Demo\n"
+        );
+        let (rows, skipped) = parse_reputation_csv(&csv)?;
+        assert_eq!(skipped, 2);
+        let summary = store.import_reputation_batch(&rows)?;
+        assert_eq!(summary.imported, 2);
+
+        assert_eq!(store.list_reputation(None)?.len(), 2);
+        assert_eq!(store.list_reputation(Some("allow"))?.len(), 1);
+        assert_eq!(store.list_reputation(Some("block"))?.len(), 1);
+
+        assert!(store.remove_reputation(&h1)?);
+        assert!(!store.remove_reputation(&h1)?);
+        assert_eq!(store.list_reputation(None)?.len(), 1);
+
+        // JSON import & validation rejection on malformed hash.
+        let h3 = "c".repeat(64);
+        let json = format!(
+            r#"[{{"hash_hex":"{h3}","algorithm":"sha256","classification":"block","label":"Ransom.Json"}}]"#
+        );
+        let json_rows = parse_reputation_json(&json)?;
+        assert_eq!(store.import_reputation_batch(&json_rows)?.imported, 1);
+        assert_eq!(store.list_reputation(Some("block"))?.len(), 2);
+
+        let bad_rows = vec![HashImportRow {
+            hash_hex: "not_a_64_char_hash".to_string(),
+            algorithm: "sha256".to_string(),
+            classification: "block".to_string(),
+            label: "Bad".to_string(),
+        }];
+        assert!(matches!(
+            store.import_reputation_batch(&bad_rows),
+            Err(QuarantineError::InvalidInput(_))
+        ));
         Ok(())
     }
 }

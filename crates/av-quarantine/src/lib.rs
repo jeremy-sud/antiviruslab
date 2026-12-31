@@ -21,4 +21,8 @@ pub use error::{QuarantineError, QuarantineResult};
 pub use manager::{
     BLOBS_SUBDIR, CATALOG_DB_FILENAME, MASTER_KEY_FILENAME, QuarantineManager, RestoreResult,
 };
-pub use store::{QuarantineRecord, QuarantineStatus, QuarantineStore, TelemetryEvent};
+pub use store::{
+    HashImportRow, HashImportSummary, HashReputationEntry, QuarantineRecord, QuarantineStatus,
+    QuarantineStore, TelemetryEvent, parse_reputation_csv, parse_reputation_json,
+    validate_reputation_fields,
+};

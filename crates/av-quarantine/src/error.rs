@@ -65,6 +65,10 @@ pub enum QuarantineError {
     #[error("invalid vault master key: {0}")]
     InvalidKey(String),
 
+    /// Caller supplied an invalid hash digest, algorithm, classification, or import row.
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
+
     /// JSON serialization error when persisting structured telemetry records.
     #[error("JSON serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
