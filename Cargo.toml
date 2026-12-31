@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Jeremy Alva <deadmooncr@gmail.com>", "Aegis EDR Contributors"]
@@ -32,6 +32,8 @@ goblin = "0.10"
 sha2 = "0.10"
 blake3 = "1.8"
 chacha20poly1305 = "0.10"
+ed25519-dalek = { version = "3", features = ["zeroize"] }
+getrandom = "0.4"
 zeroize = { version = "1.8", features = ["derive"] }
 hex = "0.4"
 
@@ -51,6 +53,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 clap = { version = "4.5", features = ["derive", "env"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = "1"
+nix = { version = "0.32", default-features = false, features = ["fanotify", "poll"] }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }

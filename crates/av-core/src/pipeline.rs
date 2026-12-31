@@ -23,6 +23,7 @@ use walkdir::WalkDir;
 
 use crate::archive::{ArchiveLimits, detect_archive_kind, extract_recursive};
 use crate::binary::{BinaryReport, inspect_binary};
+use crate::cache::{FileFingerprint, VerdictCache};
 use crate::error::{EngineError, EngineResult};
 use crate::hashing::{FileMetrics, SinglePassAnalyzer};
 use crate::reputation::{HashReputation, HashReputationLookup, NoopHashStore};
@@ -219,6 +220,7 @@ pub struct DirectoryScanSummary {
 pub struct ScanEngine {
     yara: YaraEngine,
     reputation: Arc<dyn HashReputationLookup>,
+    cache: Option<Arc<VerdictCache>>,
     config: ScanConfig,
 }
 
@@ -233,6 +235,7 @@ impl ScanEngine {
         Ok(Self {
             yara,
             reputation: Arc::new(NoopHashStore),
+            cache: None,
             config,
         })
     }
@@ -243,6 +246,21 @@ impl ScanEngine {
     pub fn with_reputation(mut self, reputation: Arc<dyn HashReputationLookup>) -> Self {
         self.reputation = reputation;
         self
+    }
+
+    /// Attaches a bounded LRU [`VerdictCache`] keyed by filesystem fingerprint (`mtime`, `size`, `inode`).
+    ///
+    /// Complexity: $O(1)$ time and space.
+    pub fn with_verdict_cache(mut self, cache: Arc<VerdictCache>) -> Self {
+        self.cache = Some(cache);
+        self
+    }
+
+    /// Returns a reference to the attached [`VerdictCache`], if configured.
+    ///
+    /// Complexity: $O(1)$ time and space.
+    pub fn verdict_cache(&self) -> Option<&Arc<VerdictCache>> {
+        self.cache.as_ref()
     }
 
     /// Returns a reference to the engine's active [`ScanConfig`].
@@ -396,7 +414,10 @@ impl ScanEngine {
 
     /// Reads a single file safely within `config.max_file_size` and runs the 4-layer pipeline.
     ///
-    /// Complexity: $O(|file|)$ time and memory bounded by `config.max_file_size`.
+    /// If a [`VerdictCache`] is attached and `(path, FileFingerprint)` hits, returns the
+    /// cached [`ScanReport`] without re-reading file contents.
+    ///
+    /// Complexity: $O(\log C)$ on cache hit; $O(|file|)$ time and bounded memory on miss.
     pub fn scan_file(&self, path: &Path) -> EngineResult<ScanReport> {
         let metadata =
             std::fs::metadata(path).map_err(|err| EngineError::io_with_path(path, err))?;
@@ -407,6 +428,14 @@ impl ScanEngine {
                 limit: self.config.max_file_size,
                 actual: file_len,
             });
+        }
+
+        let fingerprint = FileFingerprint::from_metadata(&metadata);
+        if let Some(ref cache) = self.cache
+            && let Some(cached) = cache.get(path, fingerprint)
+        {
+            debug!(target = %path.display(), "verdict cache hit");
+            return Ok(cached);
         }
 
         let file = File::open(path).map_err(|err| EngineError::io_with_path(path, err))?;
@@ -426,7 +455,11 @@ impl ScanEngine {
         }
 
         let target_label = path.display().to_string();
-        self.scan_bytes(&target_label, &buffer)
+        let report = self.scan_bytes(&target_label, &buffer)?;
+        if let Some(ref cache) = self.cache {
+            cache.insert(path.to_path_buf(), fingerprint, report.clone());
+        }
+        Ok(report)
     }
 
     /// Recursively discovers all regular files beneath `path` and scans them in parallel using `rayon`.

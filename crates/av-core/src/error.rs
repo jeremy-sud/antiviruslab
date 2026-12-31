@@ -67,6 +67,10 @@ pub enum EngineError {
     /// Failed while querying a Layer 1 hash reputation backend.
     #[error("hash reputation lookup failed: {0}")]
     ReputationLookup(String),
+
+    /// Cryptographic signature or integrity verification failed on a rule feed bundle.
+    #[error("rule feed signature verification failed: {0}")]
+    SignatureVerification(String),
 }
 
 impl EngineError {

@@ -7,15 +7,17 @@
 //!   every fallible path returns [`EngineError`].
 //! - **Defense in Depth:** Evaluates artifacts across 4 layers:
 //!   1. Single-pass `SHA-256` / `BLAKE3` + Shannon entropy and Layer 1 hash reputation lookup.
-//!   2. Native Rust `yara-x` signature scanning.
+//!   2. Native Rust `yara-x` signature scanning with `Ed25519`-verified incremental updates.
 //!   3. Zero-trust `ELF`/`PE` structural inspection via `goblin` plus bounded recursive
 //!      archive extraction (depth capped at [`MAX_ARCHIVE_DEPTH`]).
 //!   4. Weighted heuristic scoring producing [`Verdict::Clean`], [`Verdict::Suspicious`],
-//!      or [`Verdict::Malicious`].
+//!      or [`Verdict::Malicious`], accelerated by an optional LRU [`VerdictCache`].
 
 pub mod archive;
 pub mod binary;
+pub mod cache;
 pub mod error;
+pub mod feed;
 pub mod hashing;
 pub mod pipeline;
 pub mod reputation;
@@ -29,7 +31,13 @@ pub use binary::{
     BinaryAnomaly, BinaryAnomalyKind, BinaryFormat, BinaryReport, HIGH_CODE_ENTROPY_THRESHOLD,
     SectionSummary, inspect_binary,
 };
+pub use cache::{CacheStats, DEFAULT_CACHE_CAPACITY, FileFingerprint, VerdictCache};
 pub use error::{EngineError, EngineResult};
+pub use feed::{
+    FEED_SCHEMA_VERSION, FeedKeyPair, MANIFEST_FILENAME, RuleFileDigest, RuleUpdateSummary,
+    SignedRuleManifest, apply_verified_rules_update, generate_feed_keypair, sign_rules_bundle,
+    verify_rules_bundle,
+};
 pub use hashing::{FileMetrics, SinglePassAnalyzer, shannon_entropy};
 pub use pipeline::{
     DirectoryScanSummary, Indicator, IndicatorSource, ScanConfig, ScanEngine, ScanFileError,
