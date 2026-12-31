@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024-orange.svg)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-v0.1.0-brightgreen.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.2.0-brightgreen.svg)](CHANGELOG.md)
 [![CI](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml/badge.svg)](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml)
 
 **Aegis EDR (AntivirusLab)** es un motor Antivirus y EDR **100% libre y de código abierto** bajo licencia **Apache 2.0**, escrito íntegramente en **Rust (Edition 2024)** con enfoque *Zero-Trust Parsing*, seguridad de memoria (`unsafe_code = "forbid"`), alta velocidad paralela y cero dependencias propietarias.
@@ -23,6 +23,8 @@ Diseñado con prioridad en **Linux** y arquitectura modular extensible a **Windo
   - AAD (Additional Authenticated Data) vinculado al UUID del registro y su `SHA-256` original para impedir intercambio o manipulación de blobs.
   - Clave maestra de 256 bits protegida en memoria con `zeroize` y permisos `0o600` en disco.
   - Restauración verificada (tag Poly1305 + `SHA-256` + protección contra sobreescritura) y borrado seguro con sobreescritura en ceros.
+- **Protección en tiempo real Linux (`fanotify`) y caché LRU:** intercepción *on-access* (`FAN_OPEN_PERM` en modo preventivo y `FAN_CLOSE_WRITE` en modo observación) con fallback automático sin privilegios a polling, caché LRU de veredictos por `mtime`/`inode` y recarga en caliente por `SIGHUP`.
+- **Actualización de firmas verificada con `Ed25519`:** firma, verificación estricta y reemplazo atómico de bundles de reglas YARA-X con precompilación en staging y rollback automático.
 - **Paralelismo y ejecución asíncrona:** `rayon` para escaneo recursivo paralelo en CLI y `tokio` para monitoreo continuo y cola de eventos en el daemon (`av-daemon`).
 - **Observabilidad lista para SIEM:** salida `--json` limpia en `stdout` y logs estructurados JSON con `tracing` en `stderr`.
 - **Garantías de robustez:** prohibido `unsafe`, `unwrap()`, `expect()` y `panic!()` en todo el workspace mediante lints de compilación.
@@ -165,16 +167,52 @@ cargo run -p av-cli -- quarantine restore <UUID> --destination /ruta/segura --fo
 cargo run -p av-cli -- quarantine delete <UUID> --json
 ```
 
-### 4. Servicio en segundo plano (`av-daemon`)
+### 4. Gestión de reputación de hashes Capa 1 (`av-cli hash`)
 
 ```bash
+# Agregar hashes a allowlist o blocklist en SQLite WAL
+cargo run -p av-cli -- hash allow <SHA256_64HEX> --algorithm sha256 --reason "Binario firmado interno" --json
+cargo run -p av-cli -- hash block <BLAKE3_64HEX> --algorithm blake3 --threat "Trojan.Custom" --json
+
+# Listar, filtrar, eliminar o importar masivamente desde CSV o JSON
+cargo run -p av-cli -- hash list --classification block --json
+cargo run -p av-cli -- hash import ./reputation_feed.csv --json
+cargo run -p av-cli -- hash remove <HASH_64HEX> --json
+```
+
+### 5. Actualización firmada de reglas YARA-X (`Ed25519`)
+
+```bash
+# Generar par de claves Ed25519 (mantén secret_key_hex fuera de línea)
+cargo run -p av-cli -- rules keygen --json
+
+# Firmar un directorio de reglas en manifest.json
+cargo run -p av-cli -- rules sign --bundle ./rules_bundle --feed-version 2026.12.30-1 --secret-key <SECRET_HEX> --json
+
+# Verificar firma y digests sin modificar las reglas activas
+cargo run -p av-cli -- rules verify --bundle ./rules_bundle --public-key <PUBLIC_HEX> --json
+
+# Aplicar actualización atómica con precompilación en staging y rollback automático
+cargo run -p av-cli -- rules update --bundle ./rules_bundle --public-key <PUBLIC_HEX> --rules ./rules --json
+```
+
+### 6. Servicio en segundo plano (`av-daemon`) y `systemd`
+
+```bash
+# Arranque usando configuración declarativa TOML (soporta SIGHUP para recarga en caliente)
+cargo run -p av-daemon -- --config deploy/aegis.toml
+
+# O mediante flags CLI (con fallback automático de fanotify a polling sin root)
 cargo run -p av-daemon -- \
   --rules rules \
   --quarantine-dir quarantine \
   --watch /ruta/a/monitorear \
-  --poll-interval-ms 500 \
-  --auto-quarantine
+  --backend auto \
+  --fanotify-mode observe \
+  --auto-quarantine true
 ```
+
+En servidores Linux con `systemd`, revisa las plantillas endurecidas en [deploy/aegis.toml](deploy/aegis.toml) y [deploy/aegis-edr.service](deploy/aegis-edr.service).
 
 ---
 

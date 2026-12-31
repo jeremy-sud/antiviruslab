@@ -9,9 +9,31 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 ## [Unreleased]
 
 ### Planned
-- Backend nativo Linux `fanotify` en `av-monitor` para intercepción *on-access*.
-- Subcomandos CLI para gestionar listas `allowlist`/`blocklist` de Capa 1.
-- Actualización incremental de reglas YARA-X verificada con firmas `Ed25519`.
+- Soporte de inspección estructural `Mach-O` (macOS) en `av-core`.
+- Verificación de firmas digitales Authenticode y calibración avanzada de heurística.
+- Objetivos de fuzzing continuo (`cargo-fuzz`) para parsers binarios y archivos comprimidos.
+
+## [0.2.0] - 2026-12-30
+
+### Added
+- **Monitor nativo Linux `fanotify` en `av-monitor` (`FanotifyFileMonitor`):**
+  - Intercepción en tiempo real de `FAN_CLOSE_WRITE` (`observe`) y `FAN_OPEN_PERM` (`enforce` preventivo con `FAN_ALLOW`/`FAN_DENY`), 100% en Rust seguro (`unsafe_code = "forbid"`) sobre `nix::sys::fanotify` y `nix::poll`.
+  - Selector `select_monitor` con preferencia `auto`/`fanotify`/`polling` y fallback automático sin privilegios hacia `PollingFileMonitor`.
+- **Caché LRU de veredictos en memoria (`av-core::VerdictCache`):**
+  - Indexado por ruta, tamaño, `mtime`, `dev` e `inode` (`FileFingerprint`) en $O(\log C)$ con invalidación generacional instantánea al recargar reglas.
+- **Feeds incrementales firmados con `Ed25519` (`av-core::feed` y `av-cli rules`):**
+  - Generación de claves (`rules keygen`), firma de manifiestos (`rules sign`), verificación estricta `Ed25519` + `SHA-256` (`rules verify`) y actualización atómica con precompilación YARA-X en staging y rollback automático (`rules update`).
+- **Gestión CLI de reputación Capa 1 (`av-quarantine` y `av-cli hash`):**
+  - Nuevos subcomandos `av-cli hash allow`, `block`, `remove`, `list` e `import` (carga masiva transaccional desde CSV y JSON con validación estricta de hashes hex de 64 caracteres).
+- **Despliegue Linux de producción (`av-daemon` y `deploy/`):**
+  - Soporte de configuración declarativa TOML (`--config aegis.toml` con sobreescritura por flags CLI).
+  - Recarga en caliente de reglas YARA-X e invalidación de caché ante señal `SIGHUP` + apagado limpio ante `SIGINT`/`SIGTERM`.
+  - Plantillas endurecidas [deploy/aegis.toml](deploy/aegis.toml) y [deploy/aegis-edr.service](deploy/aegis-edr.service).
+- **Pruebas:** suite ampliada a **40 pruebas automatizadas** (unitarias + integración CLI end-to-end cubriendo `hash`, `rules Ed25519`, `VerdictCache`, `fanotify` y `aegis.toml`).
+
+### Security
+- Verificación `Ed25519` estricta (`verify_strict`), rechazo de *path traversal* y bloqueo de archivos `.yar` no listados en `manifest.json` antes de cualquier compilación o reemplazo de reglas.
+- Exclusión del propio PID y prefijos excluidos en `fanotify` para impedir *deadlocks* del kernel durante `FAN_OPEN_PERM`.
 
 ## [0.1.0] - 2026-12-30
 
@@ -43,5 +65,6 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 - Endurecimiento en tiempo de compilación en todo el workspace: `unsafe_code = "forbid"`, `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"` y `clippy::panic = "deny"`.
 - Protección contra DoS por asignación de `virtual_size` manipulado en cabeceras `PE` mediante slicing con aritmética segura (`checked_add`).
 
-[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jeremy-sud/antiviruslab/releases/tag/v0.1.0

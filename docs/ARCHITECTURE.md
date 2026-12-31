@@ -127,7 +127,10 @@ quarantine/
 
 ---
 
-## 5. Modelo de concurrencia (`rayon` y `tokio`)
+## 5. Modelo de concurrencia, caché y tiempo real (`rayon`, `tokio`, `fanotify`)
 
 - **Escaneo bajo demanda (`av-cli`):** `WalkDir` recolecta archivos regulares (sin seguir enlaces simbólicos para evitar ciclos) y `rayon::par_iter()` ejecuta el pipeline en paralelo sobre la misma instancia inmutable de `ScanEngine`.
-- **Servicio continuo (`av-daemon`):** el monitor (`av-monitor`) emite `MonitorEvent` hacia un canal acotado `tokio::sync::mpsc` con contrapresión; cada escaneo CPU-intensivo se despacha mediante `tokio::task::spawn_blocking` para no bloquear el reactor asíncrono de `tokio`.
+- **Caché LRU de veredictos (`av-core::VerdictCache`):** acelera accesos repetidos sobre archivos inmutables usando una clave `(path, size, mtime, dev, inode, generation)` en $O(\log C)$. Cualquier recarga de reglas (`SIGHUP`) incrementa `generation` y limpia el caché instantáneamente.
+- **Feeds firmados `Ed25519` (`av-core::feed`):** los paquetes de reglas incluyen `manifest.json` firmado con `Ed25519` (`verify_strict`), verificando digests `SHA-256`, ausencia de archivos no declarados y precompilación en directorio staging antes de ejecutar el intercambio atómico con rollback.
+- **Monitor Linux `fanotify` (`av-monitor::FanotifyFileMonitor`):** implementado sin `unsafe` mediante `nix::sys::fanotify` + `nix::poll` con dos modos (`observe` sobre `FAN_CLOSE_WRITE` y `enforce` preventivo sobre `FAN_OPEN_PERM`). Ignora eventos del propio PID y prefijos excluidos devolviendo `FAN_ALLOW` de inmediato para prevenir *deadlocks* del kernel, con fallback automático a `PollingFileMonitor` en entornos sin `CAP_SYS_ADMIN`.
+- **Servicio continuo (`av-daemon`):** configurable mediante `deploy/aegis.toml` y unidad endurecida `deploy/aegis-edr.service`; procesa eventos en `tokio::task::spawn_blocking` y recarga reglas en caliente ante `SIGHUP`.

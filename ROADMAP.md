@@ -11,8 +11,8 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 | Versión | Nombre del hito | Estado | Enfoque principal |
 | :--- | :--- | :---: | :--- |
 | **`v0.1.0`** | **Bootstrap del motor y bóveda AEAD** | ✅ Completado | Workspace modular, `av-core` 4 capas, `av-quarantine` AEAD + SQLite WAL, `av-monitor`/`av-daemon` base y `av-cli --json`. |
-| **`v0.2.0`** | **Protección en tiempo real Linux y firmas incrementales** | 🚧 Siguiente | Backend nativo `fanotify` (on-access), exclusiones avanzadas, actualización incremental firmada de reglas YARA-X y servicio `systemd`. |
-| **`v0.3.0`** | **Análisis binario avanzado y heurística calibrada** | 📋 Planificado | Soporte `Mach-O`, validación de firmas digitales (Authenticode/ELF), detección avanzada de packers/ofuscación y tuning de falsos positivos. |
+| **`v0.2.0`** | **Protección en tiempo real Linux y firmas incrementales** | ✅ Completado | Backend nativo `fanotify` (on-access), caché LRU de veredictos, CLI de hashes Capa 1, feeds `Ed25519` atómicos y `systemd` + `SIGHUP`. |
+| **`v0.3.0`** | **Análisis binario avanzado y heurística calibrada** | 🚧 Siguiente | Soporte `Mach-O`, validación de firmas digitales (Authenticode/ELF), detección avanzada de packers/ofuscación y tuning de falsos positivos. |
 | **`v0.4.0`** | **Telemetría EDR con eBPF y correlación conductual** | 📋 Planificado | Sondas eBPF (`execve`, sockets, `memfd_create`, `ptrace`), motor de correlación de procesos y exportación OpenTelemetry / SIEM (ECS/CEF). |
 | **`v0.5.0`** | **Soporte multiplataforma Windows y empaquetado** | 📋 Planificado | Integración `ETW`/`AMSI`, servicio Windows nativo, instaladores `.deb`/`.rpm`/`.msi` y binarios reproducibles. |
 | **`v1.0.0`** | **Release estable de producción (LTS)** | 🎯 Objetivo | Auditoría externa de seguridad/fuzzing continuo, estabilidad de API/CLI/esquema SQLite y soporte de largo plazo. |
@@ -37,19 +37,19 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 
 ---
 
-### `v0.2.0` — Protección en tiempo real Linux (`fanotify`) y feed de firmas 🚧
+### `v0.2.0` — Protección en tiempo real Linux (`fanotify`) y feed de firmas ✅
 
-**Objetivo:** Pasar de monitoreo por polling a intercepción nativa del kernel Linux y gestión operativa de firmas en producción.
+**Estado:** Lanzado (`2026-12-30`).
 
-- [ ] **Monitor Linux `fanotify` en `av-monitor`:** soporte para `FAN_OPEN_PERM` y `FAN_CLOSE_WRITE` con modo observación y modo bloqueo (preventivo), manteniendo `PollingFileMonitor` como fallback sin privilegios.
-- [ ] **Caché de veredictos en memoria (LRU + mtime/inode):** evitar re-escaneos redundantes de archivos inmutables bajo alta carga de I/O.
-- [ ] **Gestión de listas Capa 1 desde CLI:** nuevos subcomandos `av-cli hash allow`, `av-cli hash block`, `av-cli hash list` e importación masiva desde CSV/JSON.
-- [ ] **Actualización incremental y verificación criptográfica de firmas:** descarga de paquetes de reglas `.yar` y hashes firmados con `Ed25519`, verificación antes de compilar y rollback atómico ante reglas inválidas.
-- [ ] **Despliegue Linux (`systemd`):** archivo de configuración `aegis.toml`, unidad `aegis-edr.service` endurecida (`ProtectSystem=strict`, `NoNewPrivileges`, `CapabilityBoundingSet`) y señal `SIGHUP` para recarga en caliente.
+- [x] **Monitor Linux `fanotify` en `av-monitor`:** soporte seguro (`unsafe_code = "forbid"` vía `nix`) para `FAN_OPEN_PERM` y `FAN_CLOSE_WRITE` en modos `observe` y `enforce` (preventivo), protección anti-deadlock por PID propio y fallback automático a `PollingFileMonitor` sin privilegios.
+- [x] **Caché de veredictos en memoria (LRU + mtime/inode):** `VerdictCache` thread-safe en `av-core` con invalidación generacional automática al recargar reglas.
+- [x] **Gestión de listas Capa 1 desde CLI:** nuevos subcomandos `av-cli hash allow`, `av-cli hash block`, `av-cli hash remove`, `av-cli hash list` y `av-cli hash import` (carga masiva transaccional desde CSV y JSON).
+- [x] **Actualización incremental y verificación criptográfica de firmas:** `av-cli rules keygen/sign/verify/update` con firma `Ed25519` estricta (`verify_strict`), validación de `SHA-256`, precompilación en staging con `yara-x` y reemplazo atómico con rollback automático.
+- [x] **Despliegue Linux (`systemd`):** configuración declarativa [deploy/aegis.toml](deploy/aegis.toml), unidad endurecida [deploy/aegis-edr.service](deploy/aegis-edr.service) (`ProtectSystem=strict`, `NoNewPrivileges=yes`, `CapabilityBoundingSet=CAP_SYS_ADMIN CAP_DAC_READ_SEARCH`) y recarga en caliente con `SIGHUP`.
 
 ---
 
-### `v0.3.0` — Análisis binario avanzado y calibración de falsos positivos 📋
+### `v0.3.0` — Análisis binario avanzado y calibración de falsos positivos 🚧
 
 **Objetivo:** Aumentar la precisión de detección estática manteniendo una tasa mínima de falsos positivos en software legítimo.
 

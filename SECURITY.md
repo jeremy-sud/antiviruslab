@@ -8,7 +8,8 @@ La seguridad del propio motor de análisis es una prioridad fundamental de **Aeg
 
 | Versión | Estado de soporte de seguridad |
 | :--- | :---: |
-| `0.1.x` | ✅ Soportada activamente |
+| `0.2.x` | ✅ Soportada activamente |
+| `0.1.x` | ⚠️ Mantenimiento crítico (actualizar a `0.2.x`) |
 | `< 0.1.0` | ❌ No soportada |
 
 ---
