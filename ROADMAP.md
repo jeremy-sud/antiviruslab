@@ -14,7 +14,8 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 | **`v0.2.0`** | **Protección en tiempo real Linux y firmas incrementales** | ✅ Completado | Backend nativo `fanotify` (on-access), caché LRU de veredictos, CLI de hashes Capa 1, feeds `Ed25519` atómicos y `systemd` + `SIGHUP`. |
 | **`v0.3.0`** | **Análisis binario avanzado y heurística calibrada** | ✅ Completado | Soporte `Mach-O` (32/64/Fat), Authenticode X.509 + `trusted_signers`, heurísticas PE/scripts ofuscados, `XZ`/`BZIP2`/`7z` y fuzzing (`cargo-fuzz` + CI). |
 | **`v0.4.0`** | **Telemetría EDR con eBPF y correlación conductual** | ✅ Completado | Colector Linux `/proc` + especificación CO-RE eBPF, motor de correlación temporal (6 reglas), SIEM ECS 8.11/RFC 5424, Prometheus `/metrics` y paquetes forenses AEAD. |
-| **`v0.5.0`** | **Soporte multiplataforma Windows y empaquetado** | 🚧 Siguiente | Integración `ETW`/`AMSI`, servicio Windows nativo, instaladores `.deb`/`.rpm`/`.msi` y binarios reproducibles. |
+| **`v0.5.0`** | **Interfaz Local Sencilla y Protección Automática (`av-ui`)** | ✅ Completado | Interfaz web local sencilla y sin tecnicismos (cero Node/Electron), protección automática en tiempo real lista desde el inicio, bajo consumo de RAM (`32 MiB`/caché acotado) y compactación automática de disco. |
+| **`v0.6.0`** | **Soporte multiplataforma Windows y empaquetado** | 🚧 Siguiente | Integración `ETW`/`AMSI`, servicio Windows nativo, instaladores `.deb`/`.rpm`/`.msi`, envoltura de escritorio opcional y binarios reproducibles. |
 | **`v1.0.0`** | **Release estable de producción (LTS)** | 🎯 Objetivo | Auditoría externa de seguridad/fuzzing continuo, estabilidad de API/CLI/esquema SQLite y soporte de largo plazo. |
 
 ---
@@ -72,7 +73,21 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 
 ---
 
-### `v0.5.0` — Multiplataforma Windows y distribución empaquetada 🚧
+### `v0.5.0` — Interfaz Local Sencilla y Protección Automática (`av-ui`) ✅
+
+**Estado:** Completado (`2026-12-31`).
+
+- [x] **Crate dedicado `crates/av-ui/` (separación modular estricta):** servidor HTTP/1.1 local 100% Rust seguro (`unsafe_code = "forbid"`) sobre `tokio::net::TcpListener`, vinculado por defecto a `127.0.0.1` (`--allow-remote` explícito).
+- [x] **Protección automática real desde el inicio (`av-monitor`):** vigila automáticamente las carpetas comunes del usuario (`Descargas`/`Downloads`, `Escritorio`/`Desktop` o carpetas configuradas) y aísla amenazas en cuarentena sin intervención manual, con pausa/reanudación en vivo.
+- [x] **Bajo consumo real de RAM y espacio:** límites ligeros por defecto (`32 MiB` por archivo, caché LRU acotado a `512` entradas), medición real de memoria RSS (`/proc/self/status`) y tamaño de bóveda en disco, más compactación automática y manual SQLite WAL + `VACUUM` (`av-quarantine::QuarantineManager::compact_storage`).
+- [x] **Interfaz sencilla, humana y libre de tecnicismos (`assets/` embebidos):**
+  - Pantalla principal **Protección** ("Tu equipo está protegido"), interruptor grande Activa/Pausada, botón de **Análisis rápido** en 1 clic, medidores simples de RAM/espacio y actividad reciente.
+  - Vistas limpias de **Cuarentena**, **Historial** (con limpieza rápida) y **Ajustes** (carpetas vigiladas, botón "Liberar espacio ahora" y opciones técnicas ocultas en un acordeón avanzado).
+- [x] **Seguridad endurecida y pruebas end-to-end:** token CSPRNG de 256 bits (`X-Aegis-Token`) anti-CSRF, CSP estricta (`script-src 'self'`), anti-XSS en DOM y pruebas verificando protección automática en tiempo real, análisis rápido y compactación.
+
+---
+
+### `v0.6.0` — Multiplataforma Windows y distribución empaquetada 🚧
 
 **Objetivo:** Extender la protección en tiempo real a estaciones y servidores Windows y facilitar la instalación en ambos ecosistemas.
 

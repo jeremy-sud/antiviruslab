@@ -794,6 +794,57 @@ impl QuarantineStore {
         let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         Ok(mode)
     }
+
+    /// Prunes excess historical telemetry/alerts (and optionally archived quarantine rows),
+    /// then checkpoints the WAL log and runs `VACUUM` to reclaim disk space.
+    ///
+    /// Active `'quarantined'` records are never deleted by this operation.
+    /// Returns `(telemetry_pruned, alerts_pruned, archived_quarantine_pruned)`.
+    ///
+    /// Complexity: $O(N)$ over retained database pages.
+    pub fn compact_history(
+        &self,
+        keep_telemetry: usize,
+        keep_alerts: usize,
+        prune_archived_quarantine: bool,
+    ) -> QuarantineResult<(usize, usize, usize)> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| QuarantineError::LockPoisoned)?;
+
+        let telemetry_pruned = conn.execute(
+            "DELETE FROM scan_telemetry
+             WHERE id NOT IN (
+                 SELECT id FROM scan_telemetry ORDER BY id DESC LIMIT ?1
+             )",
+            params![keep_telemetry as i64],
+        )?;
+
+        let alerts_pruned = conn.execute(
+            "DELETE FROM edr_alerts
+             WHERE id NOT IN (
+                 SELECT id FROM edr_alerts ORDER BY observed_at DESC LIMIT ?1
+             )",
+            params![keep_alerts as i64],
+        )?;
+
+        let archived_pruned = if prune_archived_quarantine {
+            conn.execute(
+                "DELETE FROM quarantine_entries WHERE status IN ('restored', 'deleted')",
+                [],
+            )?
+        } else {
+            0
+        };
+
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
+        debug!(
+            telemetry_pruned,
+            alerts_pruned, archived_pruned, "compacted SQLite WAL quarantine storage"
+        );
+        Ok((telemetry_pruned, alerts_pruned, archived_pruned))
+    }
 }
 
 impl HashReputationLookup for QuarantineStore {

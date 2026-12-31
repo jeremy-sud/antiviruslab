@@ -8,9 +8,9 @@ La seguridad del propio motor de análisis es una prioridad fundamental de **Aeg
 
 | Versión | Estado de soporte de seguridad |
 | :--- | :---: |
-| `0.4.x` | ✅ Soportada activamente |
-| `0.3.x` | ⚠️ Mantenimiento crítico (actualizar a `0.4.x`) |
-| `< 0.3.0` | ❌ No soportada |
+| `0.5.x` | ✅ Soportada activamente |
+| `0.4.x` | ⚠️ Mantenimiento crítico (actualizar a `0.5.x`) |
+| `< 0.4.0` | ❌ No soportada |
 
 ---
 
@@ -21,6 +21,7 @@ La seguridad del propio motor de análisis es una prioridad fundamental de **Aeg
 - **Protección contra zip bombs y DoS:** límite estricto de profundidad de extracción de archivos (`3` niveles), límites de tamaño por miembro y acumulado, límite de tamaño de archivo y timeout en evaluación de reglas YARA-X.
 - **Aislamiento criptográfico:** cuarentena cifrada con `ChaCha20-Poly1305` (AEAD), nonces CSPRNG de 96 bits, AAD vinculado a UUID + `SHA-256`, clave en `zeroize::Zeroizing` y permisos restringidos `0o600` en sistemas Unix.
 - **Separación de privilegios preparada:** el motor puro (`av-core`) no requiere privilegios elevados y no ejecuta comandos externos ni evalúa binarios dinámicamente.
+- **Consola web local endurecida (`av-ui`):** escucha exclusivamente en `127.0.0.1` por defecto, exige un token CSPRNG de 256 bits (`X-Aegis-Token`) verificado en tiempo constante contra CSRF/DNS-rebinding, aplica CSP estricta (`script-src 'self'`, `frame-ancestors 'none'`) y limita cabeceras (`16 KiB`) y cuerpos HTTP (`1 MiB`).
 
 ---
 
@@ -48,3 +49,4 @@ Si descubres una vulnerabilidad de seguridad (por ejemplo: un archivo malformado
 - Protege el acceso al directorio `quarantine/` y en particular a `quarantine/master.key` (solo legible por la cuenta del servicio).
 - Nunca restaures muestras cuarentenadas (`quarantine restore`) sobre un directorio en ejecución sin analizarlas primero en un entorno aislado.
 - No almacenes muestras reales de malware sin cifrar dentro del repositorio Git; utiliza siempre la cadena estándar inofensiva `EICAR` o artefactos sintéticos generados en memoria durante las pruebas.
+- Mantén `av-ui` vinculado a `127.0.0.1` (valor por defecto); para acceso remoto en servidores, utiliza reenvío de puertos por SSH (`ssh -L 8787:127.0.0.1:8787`) o un proxy inverso con TLS y autenticación en lugar de exponer `--allow-remote` en redes no confiables.

@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024-orange.svg)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-v0.4.0-brightgreen.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.5.0-brightgreen.svg)](CHANGELOG.md)
 [![CI](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml/badge.svg)](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml)
 
 **Aegis EDR (AntivirusLab)** es un motor Antivirus y EDR **100% libre y de código abierto** bajo licencia **Apache 2.0**, escrito íntegramente en **Rust (Edition 2024)** con enfoque *Zero-Trust Parsing*, seguridad de memoria (`unsafe_code = "forbid"`), alta velocidad paralela y cero dependencias propietarias.
@@ -27,6 +27,7 @@ Diseñado con prioridad en **Linux** y arquitectura modular extensible a **Windo
 - **Actualización de firmas verificada con `Ed25519`:** firma, verificación estricta y reemplazo atómico de bundles de reglas YARA-X con precompilación en staging y rollback automático.
 - **Paralelismo y ejecución asíncrona:** `rayon` para escaneo recursivo paralelo en CLI y `tokio` para monitoreo continuo y cola de eventos en el daemon (`av-daemon`).
 - **Telemetría EDR, correlación conductual y SIEM:** colector de procesos Linux (`/proc` sin privilegios + catálogo CO-RE eBPF), motor de correlación temporal (servidor web → shell, ejecución *fileless* `memfd:`, `ptrace`, drop+exec en `/tmp` y conexiones C2), exportación **ECS 8.11** / **Syslog RFC 5424**, métricas **Prometheus `/metrics`** y paquetes forenses cifrados con `ChaCha20-Poly1305`.
+- **Interfaz Local Sencilla y Automática (`av-ui`):** aplicación web local 100% Rust puro (cero Node.js/Electron/CDNs), pensada para cualquier usuario sin tecnicismos: muestra el estado activo del antivirus, protege carpetas automáticamente en segundo plano (`av-monitor`), aísla amenazas solas, ofrece análisis rápido en 1 clic y mantiene un consumo muy bajo de RAM (`32 MiB`/caché de `512`) y espacio en disco (compactación SQLite WAL + `VACUUM`). Las opciones técnicas quedan ocultas en un acordeón avanzado.
 - **Observabilidad lista para SIEM:** salida `--json` limpia en `stdout` y logs estructurados JSON con `tracing` en `stderr`.
 - **Garantías de robustez:** prohibido `unsafe`, `unwrap()`, `expect()` y `panic!()` en todo el workspace mediante lints de compilación.
 
@@ -57,6 +58,7 @@ flowchart LR
 | [`crates/av-monitor`](crates/av-monitor) | Abstracciones de monitoreo de sistema de archivos en tiempo real (`FileMonitor`) y monitor asíncrono portable (`PollingFileMonitor`), listo para backends `fanotify`/`eBPF` y `ETW`/`AMSI`. |
 | [`crates/av-daemon`](crates/av-daemon) | Servicio asíncrono en segundo plano (`tokio`), cola acotada de eventos, recarga incremental de reglas YARA-X, telemetría y auto-cuarentena opcional. |
 | [`crates/av-cli`](crates/av-cli) | Interfaz de línea de comandos (`clap`) para escaneo bajo demanda, gestión de cuarentena y diagnóstico con soporte `--json`. |
+| [`crates/av-ui`](crates/av-ui) | Interfaz web local sencilla, ligera y automática (`127.0.0.1:8787`) con protección en tiempo real integrada, análisis rápido en 1 clic, control de RAM/espacio y opciones avanzadas plegables. |
 | [`rules/`](rules) | Reglas YARA-X (`.yar`) organizadas por familia y severidad (incluye [EICAR](rules/test/eicar.yar) e indicadores genéricos). |
 | [`quarantine/`](quarantine) | Directorio aislado por defecto para blobs cifrados `.qbin` y catálogo SQLite WAL. |
 
@@ -238,6 +240,24 @@ cargo run -p av-daemon -- \
 ```
 
 En servidores Linux con `systemd`, revisa las plantillas endurecidas en [deploy/aegis.toml](deploy/aegis.toml) y [deploy/aegis-edr.service](deploy/aegis-edr.service).
+
+### 9. Interfaz Sencilla y Protección Automática (`av-ui`)
+
+```bash
+# Inicia Aegis con protección automática activa en Descargas/Escritorio (escucha en 127.0.0.1:8787)
+cargo run -p av-ui -- --rules rules --quarantine-dir quarantine
+
+# Proteger una carpeta personalizada y usar otro puerto local
+cargo run -p av-ui -- --bind 127.0.0.1:9090 --watch ~/Descargas --rules rules --quarantine-dir quarantine
+```
+
+Abre `http://127.0.0.1:8787` en tu navegador: verás de inmediato el estado de protección activa, el consumo ligero de RAM y espacio, el botón de **Análisis rápido**, la gestión sencilla de **Cuarentena**, **Historial** y **Ajustes** (con un botón para liberar espacio y un apartado plegable de opciones avanzadas para usuarios técnicos).
+
+Para administrar un servidor Linux remoto sin exponer la consola a la red, utiliza un túnel SSH hacia `127.0.0.1:8787`:
+
+```bash
+ssh -L 8787:127.0.0.1:8787 usuario@servidor-linux
+```
 
 ---
 

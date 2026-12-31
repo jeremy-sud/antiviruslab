@@ -28,6 +28,7 @@ Nunca mezcles lógica de análisis con interfaces de usuario o llamadas directas
 - `crates/av-monitor/`: Interceptores en tiempo real (Linux: `fanotify` / `eBPF`; Windows: abstracción preparada para ETW/AMSI).
 - `crates/av-daemon/`: Servicio en segundo plano (`systemd` / daemon), cola de eventos asíncrona y actualización incremental de firmas.
 - `crates/av-cli/`: Interfaz de línea de comandos para escaneos bajo demanda, gestión de cuarentena y diagnóstico.
+- `crates/av-ui/`: Consola web local autocontenida y API REST segura para operación visual del motor, cuarentena, telemetría EDR y políticas.
 
 ---
 

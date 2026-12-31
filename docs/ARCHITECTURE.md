@@ -25,6 +25,7 @@ flowchart TD
     MON["av-monitor (abstracción de watchers)"]
     CLI["av-cli (binario CLI)"]
     DAEMON["av-daemon (servicio asíncrono)"]
+    UI["av-ui (interfaz local sencilla + protección automática)"]
 
     QUAR --> CORE
     CLI --> CORE
@@ -32,10 +33,13 @@ flowchart TD
     DAEMON --> CORE
     DAEMON --> QUAR
     DAEMON --> MON
+    UI --> CORE
+    UI --> QUAR
+    UI --> MON
 ```
 
 - `av-core` define el trait `HashReputationLookup`, manteniendo el núcleo libre de dependencias de base de datos.
-- `av-quarantine` implementa `HashReputationLookup` sobre `QuarantineStore` (SQLite WAL), inyectándose en `ScanEngine::with_reputation(...)` desde `av-cli` y `av-daemon`.
+- `av-quarantine` implementa `HashReputationLookup` sobre `QuarantineStore` (SQLite WAL), inyectándose en `ScanEngine::with_reputation(...)` desde `av-cli`, `av-daemon` y `av-ui`.
 
 ---
 
@@ -148,3 +152,16 @@ quarantine/
 - **Telemetría de procesos y correlación EDR (`av-monitor::process` + `av-daemon::correlation`):** `LinuxProcfsProcessMonitor` (con catálogo de hooks CO-RE eBPF y fallback automático `Auto`) alimenta un `CorrelationEngine` con ventana deslizante acotada (6 reglas conductuales cruzando árbol de procesos, `memfd:`, `ptrace`, red y escrituras recientes en `/tmp`/`/var/tmp`/`/dev/shm`).
 - **SIEM y métricas (`av-daemon::siem`):** exportación nativa a **Elastic Common Schema 8.11** (NDJSON), **Syslog RFC 5424** (UDP) y endpoint HTTP loopback opcional **Prometheus `/metrics`** + `/healthz`.
 - **Servicio continuo (`av-daemon`):** configurable mediante `deploy/aegis.toml` y unidad endurecida `deploy/aegis-edr.service`; procesa eventos en `tokio::task::spawn_blocking` y recarga reglas en caliente ante `SIGHUP`.
+
+---
+
+## 6. Consola Web Local y Modelo de Seguridad (`av-ui`)
+
+Para preservar la separación modular estricta (`AGENTS.md` Sección 3) y evitar dependencias externas pesadas (Node.js, Electron, WebKit o CDNs), la interfaz gráfica se implementa en el crate dedicado `crates/av-ui/`:
+
+- **Autocontenida y 100% Rust seguro:** servidor HTTP/1.1 asíncrono sobre `tokio::net::TcpListener` con `#![forbid(unsafe_code)]`; `index.html`, `styles.css` y `app.js` se incrustan en tiempo de compilación vía `include_str!`.
+- **Aislamiento de red por defecto:** `UiConfig::validate()` rechaza cualquier dirección no-loopback (`UiError::NonLoopbackForbidden`) salvo que se pase explícitamente `--allow-remote`.
+- **Protección anti-CSRF y DNS-rebinding:** al arrancar, `UiState` genera un token de sesión CSPRNG de 256 bits (`getrandom`) inyectado en `<meta name="aegis-token">` y validado en tiempo constante (`constant_time_eq`) mediante la cabecera `X-Aegis-Token` en todos los endpoints mutantes (`POST`, `PUT`, `PATCH`, `DELETE`).
+- **Cabeceras endurecidas y anti-XSS:** cada respuesta incluye `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` y `Cache-Control: no-store`. El cliente JS construye el DOM exclusivamente mediante `createElement` y `textContent` (cero `innerHTML` sobre datos dinámicos).
+- **Protección automática y bajo consumo (`ProtectionController` + `compact_storage`):** arranca automáticamente con vigilancia en tiempo real sobre las carpetas del usuario mediante `av-monitor` (`fanotify` con fallback ligero a polling de `2.5 s`) y cuarentena automática de amenazas. Usa topes conservadores (`32 MiB` por archivo y caché LRU de `512` entradas), reporta RAM real (`/proc/self/status`) y tamaño en disco, y compacta periódicamente SQLite WAL + `VACUUM` para mantener mínimo el uso de espacio.
+- **Límites anti-DoS HTTP:** cabeceras acotadas a `16 KiB` (`MAX_HEADER_BYTES`), cuerpos JSON acotados a `1 MiB` (`MAX_BODY_BYTES`, rechazando excesos con `413 Payload Too Large`) y timeout de lectura de `10 s` (`READ_TIMEOUT`). Todas las operaciones de escaneo, SQLite y criptografía AEAD corren fuera del hilo reactor en `tokio::task::spawn_blocking`.

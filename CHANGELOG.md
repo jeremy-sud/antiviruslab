@@ -12,6 +12,21 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 - Backend Windows `ETW` / `AMSI` en `av-monitor` y abstracción de servicio nativo Windows (SCM).
 - Empaquetado automatizado `.deb`, `.rpm` y binarios multi-plataforma reproducibles en GitHub Releases.
 
+## [0.5.0] - 2026-12-31
+
+### Added
+- **Interfaz Local Sencilla y Protección Automática (`crates/av-ui/`):**
+  - Servidor HTTP/1.1 asíncrono 100% Rust seguro (`unsafe_code = "forbid"`, sin dependencias de Node.js, Electron ni CDNs) sobre `tokio::net::TcpListener`, vinculado exclusivamente a `127.0.0.1:8787` por defecto (`--allow-remote` explícito).
+  - **Protección automática en tiempo real integrada (`ProtectionController` sobre `av-monitor`):** arranca activa detectando carpetas comunes del usuario (`Descargas`/`Downloads`, `Escritorio`/`Desktop` o `--watch`), aísla amenazas automáticamente en cuarentena y permite pausar/reanudar o gestionar carpetas desde la interfaz (`POST /api/protection`, `POST /api/protection/folders`, `POST /api/scan/quick`).
+  - **Bajo consumo de RAM y espacio (`av-ui` + `av-quarantine::compact_storage`):** límites ligeros por defecto (`32 MiB` por archivo, caché LRU acotado a `512` entradas), lectura real de memoria RSS (`/proc/self/status`) y tamaño de disco, compactación automática cada 50 eventos y botón manual `POST /api/maintenance/compact` con `PRAGMA wal_checkpoint(TRUNCATE)` + `VACUUM`.
+  - **Experiencia web sencilla y libre de tecnicismos (`crates/av-ui/assets/`):** 4 vistas claras (**Protección** con estado en vivo y análisis rápido en 1 clic, **Cuarentena**, **Historial** y **Ajustes** con opciones técnicas ocultas en un acordeón avanzado).
+- **Empaquetado y documentación:** inclusión del binario `av-ui` en `.github/workflows/release.yml` y actualización de `ROADMAP.md`, `AGENTS.md`, `README.md`, `docs/ARCHITECTURE.md` y `SECURITY.md`.
+- **Pruebas:** suite ampliada a **64 pruebas automatizadas** cubriendo detección y cuarentena automática en tiempo real, análisis rápido en 1 clic, compactación SQLite WAL + `VACUUM`, bloqueo de enlaces no-loopback, CSP/anti-CSRF `X-Aegis-Token` y límites `413 Payload Too Large`.
+
+### Security
+- Protección anti-CSRF y anti-DNS-rebinding mediante token de sesión CSPRNG de 256 bits (`getrandom`) inyectado en `<meta name="aegis-token">` y validado en tiempo constante (`constant_time_eq`) mediante `X-Aegis-Token` en todos los endpoints mutantes (`POST`/`PUT`/`PATCH`/`DELETE`).
+- Endurecimiento de navegador y parser HTTP: `Content-Security-Policy` estricta (`script-src 'self'`, cero `'unsafe-inline'`), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, construcción DOM anti-XSS exclusivamente vía `createElement`/`textContent` y límites anti-DoS (`16 KiB` cabeceras, `1 MiB` cuerpo, `10 s` timeout).
+
 ## [0.4.0] - 2026-12-30
 
 ### Added
@@ -105,7 +120,8 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 - Endurecimiento en tiempo de compilación en todo el workspace: `unsafe_code = "forbid"`, `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"` y `clippy::panic = "deny"`.
 - Protección contra DoS por asignación de `virtual_size` manipulado en cabeceras `PE` mediante slicing con aritmética segura (`checked_add`).
 
-[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.1.0...v0.2.0

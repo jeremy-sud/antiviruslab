@@ -33,14 +33,14 @@ jobs:
           cargo test --workspace
 
       - name: Build release binaries
-        run: cargo build --release -p av-cli -p av-daemon
+        run: cargo build --release -p av-cli -p av-daemon -p av-ui
 
       - name: Package release archive and SHA-256 checksums
         run: |
           TAG="${GITHUB_REF_NAME}"
           PKG_DIR="aegis-edr-${TAG}-x86_64-unknown-linux-gnu"
           mkdir -p "${PKG_DIR}"
-          cp target/release/av-cli target/release/av-daemon "${PKG_DIR}/"
+          cp target/release/av-cli target/release/av-daemon target/release/av-ui "${PKG_DIR}/"
           cp -r rules deploy "${PKG_DIR}/"
           cp LICENSE NOTICE README.md CHANGELOG.md "${PKG_DIR}/"
           tar -czf "${PKG_DIR}.tar.gz" "${PKG_DIR}"

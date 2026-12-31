@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="aegis-token" content="__AEGIS_SESSION_TOKEN__" />
+  <title>Aegis Antivirus</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="header-inner">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">
+            <svg viewBox="0 0 32 32" width="24" height="24" fill="none">
+              <path d="M16 3L5 7.5V15.5C5 22.3 9.7 27.6 16 29.5C22.3 27.6 27 22.3 27 15.5V7.5L16 3Z" stroke="currentColor" stroke-width="2.2" fill="currentColor" fill-opacity="0.14"/>
+              <path d="M11.5 16.2L14.5 19.2L21 12.7" stroke="#ffffff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-name">Aegis Antivirus</div>
+            <div class="brand-state" id="header-live-state">
+              <span class="status-dot" id="header-dot"></span>
+              <span id="header-state-text">Protección activa</span>
+            </div>
+          </div>
+        </div>
+
+        <nav class="tabs" aria-label="Menú principal">
+          <button class="tab active" data-view="home" type="button">Protección</button>
+          <button class="tab" data-view="quarantine" type="button">
+            Cuarentena
+            <span class="tab-badge hidden" id="nav-quarantine-badge">0</span>
+          </button>
+          <button class="tab" data-view="activity" type="button">Historial</button>
+          <button class="tab" data-view="settings" type="button">Ajustes</button>
+        </nav>
+      </div>
+    </header>
+
+    <main class="container">
+      <!-- VISTA 1: PROTECCIÓN (HOME) -->
+      <section class="view active" id="view-home">
+        <div class="hero-card protected" id="hero-card">
+          <div class="hero-top">
+            <div class="hero-shield" id="hero-shield" aria-hidden="true">
+              <svg viewBox="0 0 64 64" width="54" height="54" fill="none">
+                <path d="M32 6L10 15V31C10 44.6 19.4 55.2 32 59C44.6 55.2 54 44.6 54 31V15L32 6Z" stroke="currentColor" stroke-width="3.2" fill="currentColor" fill-opacity="0.16"/>
+                <path id="hero-shield-mark" d="M23 32.5L29 38.5L42 25.5" stroke="currentColor" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
+            <div class="hero-copy">
+              <h1 id="hero-title">Tu equipo está protegido</h1>
+              <p id="hero-subtitle">La protección automática revisa tus archivos nuevos en segundo plano sin ralentizar tu equipo.</p>
+              <p class="hero-note hidden" id="hero-last-event"></p>
+            </div>
+            <label class="switch-control" title="Activar o pausar la protección automática">
+              <input type="checkbox" id="home-protect-toggle" checked />
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+              <span class="switch-label" id="home-protect-label">Activa</span>
+            </label>
+          </div>
+
+          <div class="hero-actions">
+            <button type="button" class="btn btn-primary btn-lg" id="btn-quick-scan">
+              Análisis rápido
+            </button>
+            <button type="button" class="btn btn-secondary btn-lg" id="btn-toggle-custom-scan">
+              Analizar carpeta o archivo
+            </button>
+            <span class="hero-last-check" id="hero-last-check">Listo para revisar</span>
+          </div>
+
+          <form id="custom-scan-form" class="inline-scan-form hidden">
+            <input
+              type="text"
+              id="custom-scan-path"
+              class="input grow"
+              placeholder="Escribe o pega la ruta de la carpeta o archivo a revisar"
+              required
+            />
+            <button type="submit" class="btn btn-primary" id="btn-custom-scan-submit">Analizar</button>
+          </form>
+        </div>
+
+        <!-- Resultado inmediato de análisis (visible solo cuando hay un escaneo activo o terminado) -->
+        <div class="card hidden" id="scan-feedback-card">
+          <div class="card-head">
+            <h2 id="scan-feedback-title">Resultado del análisis</h2>
+            <button type="button" class="btn-text" id="btn-close-scan-feedback">Ocultar</button>
+          </div>
+          <p class="feedback-summary" id="scan-feedback-summary"></p>
+          <div class="simple-list" id="scan-feedback-list"></div>
+        </div>
+
+        <!-- Consumo ligero (RAM, espacio y actividad) -->
+        <div class="metrics-row">
+          <div class="metric-card">
+            <div class="metric-label">Uso de memoria</div>
+            <div class="metric-value" id="metric-ram">—</div>
+            <div class="metric-hint">Consumo ligero en segundo plano</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">Espacio usado</div>
+            <div class="metric-value" id="metric-disk">—</div>
+            <div class="metric-hint" id="metric-disk-hint">Datos y cuarentena</div>
+          </div>
+          <div class="metric-card">
+            <div class="metric-label">Protección automática</div>
+            <div class="metric-value" id="metric-folders">0 carpetas</div>
+            <div class="metric-hint" id="metric-auto-stats">Revisando archivos nuevos</div>
+          </div>
+        </div>
+
+        <!-- Resumen rápido reciente -->
+        <div class="card">
+          <div class="card-head">
+            <h2>Actividad reciente</h2>
+            <button type="button" class="btn-text" data-jump="activity">Ver historial completo</button>
+          </div>
+          <div class="simple-list" id="home-recent-list"></div>
+        </div>
+      </section>
+
+      <!-- VISTA 2: CUARENTENA -->
+      <section class="view" id="view-quarantine">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Archivos en Cuarentena</h2>
+              <p class="card-desc">Los archivos peligrosos se aíslan automáticamente aquí. No pueden ejecutarse ni dañar tu equipo.</p>
+            </div>
+            <label class="check-inline">
+              <input type="checkbox" id="quarantine-show-all" />
+              <span>Ver anteriores</span>
+            </label>
+          </div>
+          <div class="simple-list" id="quarantine-list"></div>
+        </div>
+      </section>
+
+      <!-- VISTA 3: HISTORIAL -->
+      <section class="view" id="view-activity">
+        <div class="card hidden" id="alerts-card">
+          <div class="card-head">
+            <div>
+              <h2>Avisos de seguridad del sistema</h2>
+              <p class="card-desc">Comportamientos sospechosos detectados automáticamente.</p>
+            </div>
+          </div>
+          <div class="simple-list" id="alerts-list"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Historial de revisiones</h2>
+              <p class="card-desc">Últimos archivos revisados por Aegis de forma automática o manual.</p>
+            </div>
+            <div class="toolbar">
+              <select id="activity-filter" class="input input-compact" aria-label="Filtrar historial">
+                <option value="">Todos</option>
+                <option value="malicious">Amenazas</option>
+                <option value="suspicious">Sospechosos</option>
+                <option value="clean">Seguros</option>
+              </select>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-clean-history">
+                Limpiar historial
+              </button>
+            </div>
+          </div>
+          <div class="simple-list" id="activity-list"></div>
+        </div>
+      </section>
+
+      <!-- VISTA 4: AJUSTES -->
+      <section class="view" id="view-settings">
+        <div class="card">
+          <h2>Protección automática</h2>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Protección en tiempo real</div>
+              <div class="setting-desc">Vigila automáticamente tus carpetas para detectar amenazas apenas llegan.</div>
+            </div>
+            <label class="switch-control">
+              <input type="checkbox" id="setting-protect-toggle" checked />
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Aislar amenazas automáticamente</div>
+              <div class="setting-desc">Envía los archivos maliciosos a Cuarentena al instante sin interrumpirte.</div>
+            </div>
+            <label class="switch-control">
+              <input type="checkbox" id="setting-quarantine-toggle" checked />
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Carpetas protegidas automáticamente</h2>
+          <p class="card-desc">Aegis revisa automáticamente los archivos que se guarden en estas carpetas y las incluye en el Análisis rápido.</p>
+          <div class="simple-list" id="watched-folders-list"></div>
+          <form id="add-folder-form" class="inline-form">
+            <input
+              type="text"
+              id="add-folder-input"
+              class="input grow"
+              placeholder="Añadir ruta de carpeta (ej. /home/usuario/Descargas)"
+              required
+            />
+            <button type="submit" class="btn btn-secondary">Añadir carpeta</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Memoria y espacio en disco</h2>
+              <p class="card-desc">Aegis limpia su historial automáticamente para ocupar muy pocos recursos.</p>
+            </div>
+            <button type="button" class="btn btn-secondary" id="btn-compact-now">
+              Liberar espacio ahora
+            </button>
+          </div>
+          <div class="resource-summary" id="settings-resource-summary">Calculando uso actual…</div>
+        </div>
+
+        <!-- Opciones avanzadas ocultas por defecto para no abrumar al usuario -->
+        <details class="advanced-box">
+          <summary>Opciones avanzadas (para usuarios técnicos)</summary>
+          <div class="advanced-body">
+            <div class="adv-section">
+              <div class="card-head">
+                <div>
+                  <h3>Definiciones de detección</h3>
+                  <p class="card-desc" id="adv-rules-meta">Cargando…</p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-reload-rules">
+                  Recargar definiciones
+                </button>
+              </div>
+            </div>
+
+            <div class="adv-section">
+              <h3>Exclusiones o bloqueos por huella (SHA-256 / BLAKE3)</h3>
+              <form id="hash-form" class="inline-form">
+                <input type="text" id="hash-hex-input" class="input grow mono" placeholder="Huella de 64 caracteres hex" required />
+                <select id="hash-class-input" class="input input-compact">
+                  <option value="allow">Permitir (exclusión)</option>
+                  <option value="block">Bloquear</option>
+                </select>
+                <input type="text" id="hash-label-input" class="input" placeholder="Motivo" />
+                <button type="submit" class="btn btn-secondary btn-sm">Guardar</button>
+              </form>
+              <div class="simple-list" id="hashes-list"></div>
+            </div>
+
+            <div class="adv-section">
+              <h3>Exportar informe cifrado de diagnóstico</h3>
+              <form id="forensic-form" class="inline-form">
+                <input type="text" id="forensic-output-path" class="input grow" placeholder="Ruta de destino (ej. /tmp/diagnostico.aegis)" required />
+                <button type="submit" class="btn btn-secondary btn-sm">Exportar</button>
+              </form>
+              <p class="card-desc hidden" id="forensic-result"></p>
+            </div>
+          </div>
+        </details>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>Aegis Antivirus <span id="footer-version"></span> · 100% local y gratuito (Apache-2.0)</span>
+    </footer>
+  </div>
+
+  <!-- Diálogo sencillo de restauración -->
+  <div class="modal-backdrop hidden" id="restore-modal" role="dialog" aria-modal="true" aria-labelledby="restore-title">
+    <div class="modal-card">
+      <h3 id="restore-title">¿Restaurar este archivo?</h3>
+      <p class="card-desc" id="restore-info"></p>
+      <form id="restore-form" class="modal-form">
+        <input type="hidden" id="restore-id" />
+        <label class="field-label" for="restore-dest">Guardar en otra carpeta (opcional; déjalo vacío para devolverlo a su sitio original)</label>
+        <input type="text" id="restore-dest" class="input" placeholder="Ruta original" />
+        <label class="check-inline">
+          <input type="checkbox" id="restore-force" />
+          <span>Reemplazar si ya existe un archivo con el mismo nombre</span>
+        </label>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-secondary" id="btn-cancel-restore">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Restaurar archivo</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="toast-container" id="toast-container" aria-live="polite"></div>
+
+  <script src="/assets/app.js" defer></script>
+</body>
+</html>

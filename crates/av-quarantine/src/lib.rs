@@ -21,6 +21,7 @@ pub use error::{QuarantineError, QuarantineResult};
 pub use manager::{
     BLOBS_SUBDIR, CATALOG_DB_FILENAME, FORENSIC_BUNDLE_MAGIC, FORENSIC_SCHEMA_VERSION,
     ForensicBundle, ForensicExportSummary, MASTER_KEY_FILENAME, QuarantineManager, RestoreResult,
+    StorageCompactionSummary,
 };
 pub use store::{
     EdrAlertRecord, HashImportRow, HashImportSummary, HashReputationEntry, QuarantineRecord,

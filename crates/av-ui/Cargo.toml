@@ -1,0 +1,33 @@
+[package]
+name = "av-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Self-contained local web security console and REST API for Aegis EDR."
+
+[lints]
+workspace = true
+
+[dependencies]
+av-core.workspace = true
+av-monitor.workspace = true
+av-quarantine.workspace = true
+clap.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+getrandom.workspace = true
+hex.workspace = true
+chrono.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -73,6 +73,21 @@ pub struct ForensicExportSummary {
     pub exported_at: String,
 }
 
+/// Summary returned after compacting SQLite WAL history and reclaiming disk space.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StorageCompactionSummary {
+    /// Number of old scan telemetry rows removed.
+    pub telemetry_pruned: usize,
+    /// Number of old behavioral EDR alert rows removed.
+    pub alerts_pruned: usize,
+    /// Number of archived (`restored`/`deleted`) quarantine rows removed.
+    pub archived_quarantine_pruned: usize,
+    /// Total vault disk footprint in bytes before compaction.
+    pub vault_bytes_before: u64,
+    /// Total vault disk footprint in bytes after compaction.
+    pub vault_bytes_after: u64,
+}
+
 /// Default filename for the SQLite WAL catalog database inside the vault root.
 pub const CATALOG_DB_FILENAME: &str = "catalog.db";
 
@@ -485,6 +500,56 @@ impl QuarantineManager {
     pub const fn store(&self) -> &QuarantineStore {
         &self.store
     }
+
+    /// Computes total on-disk bytes occupied by the vault directory (`catalog.db`, WAL/SHM,
+    /// `master.key`, and encrypted `blobs/`).
+    ///
+    /// Complexity: $O(N)$ over files in `vault_dir`.
+    pub fn vault_disk_usage_bytes(&self) -> u64 {
+        dir_disk_usage_bytes(&self.vault_dir)
+    }
+
+    /// Prunes old telemetry/alerts (and optionally archived quarantine entries) and runs
+    /// SQLite WAL truncation + `VACUUM` to keep disk usage minimal.
+    ///
+    /// Complexity: $O(N)$ over retained database pages and vault entries.
+    pub fn compact_storage(
+        &self,
+        keep_telemetry: usize,
+        keep_alerts: usize,
+        prune_archived_quarantine: bool,
+    ) -> QuarantineResult<StorageCompactionSummary> {
+        let vault_bytes_before = self.vault_disk_usage_bytes();
+        let (telemetry_pruned, alerts_pruned, archived_quarantine_pruned) = self
+            .store
+            .compact_history(keep_telemetry, keep_alerts, prune_archived_quarantine)?;
+        let vault_bytes_after = self.vault_disk_usage_bytes();
+        Ok(StorageCompactionSummary {
+            telemetry_pruned,
+            alerts_pruned,
+            archived_quarantine_pruned,
+            vault_bytes_before,
+            vault_bytes_after,
+        })
+    }
+}
+
+fn dir_disk_usage_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_file() {
+            total = total.saturating_add(meta.len());
+        } else if meta.is_dir() {
+            total = total.saturating_add(dir_disk_usage_bytes(&entry.path()));
+        }
+    }
+    total
 }
 
 /// Overwrites `path` in-place with zero bytes in 64 KiB chunks, calls `sync_all`, and unlinks it.
@@ -670,6 +735,57 @@ mod tests {
             manager.decrypt_forensic_bundle(&bundle_path),
             Err(QuarantineError::Crypto(_))
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn compact_storage_prunes_history_and_preserves_active_quarantine()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let workdir = tempfile::tempdir()?;
+        let vault_dir = workdir.path().join("vault");
+        let manager = QuarantineManager::open(&vault_dir)?;
+
+        let active_sample = workdir.path().join("active.bin");
+        let archived_sample = workdir.path().join("archived.bin");
+        fs::write(&active_sample, b"active isolated payload")?;
+        fs::write(&archived_sample, b"archived payload")?;
+
+        let active_rec = manager.quarantine_file(&active_sample, None, Some("Active.Test"))?;
+        let archived_rec =
+            manager.quarantine_file(&archived_sample, None, Some("Archived.Test"))?;
+        manager.secure_delete(&archived_rec.id)?;
+
+        for i in 0..5 {
+            manager.record_edr_alert(&EdrAlertRecord {
+                id: format!("alert-compact-{i}"),
+                rule_id: "EDR_TEST".to_string(),
+                title: "Test alert".to_string(),
+                severity: "low".to_string(),
+                score: 20,
+                pid: 1000 + i,
+                ppid: None,
+                comm: "sh".to_string(),
+                parent_comm: None,
+                exe_path: None,
+                cmdline: Vec::new(),
+                remote_addr: None,
+                remote_port: None,
+                related_file: None,
+                observed_at: format!("2026-12-31T10:00:0{i}Z"),
+            })?;
+        }
+
+        let summary = manager.compact_storage(1, 2, true)?;
+        assert_eq!(summary.alerts_pruned, 3);
+        assert_eq!(summary.archived_quarantine_pruned, 1);
+        assert!(summary.vault_bytes_after > 0);
+
+        let remaining_alerts = manager.query_edr_alerts(20, None, None)?;
+        assert_eq!(remaining_alerts.len(), 2);
+
+        let remaining_q = manager.list(true)?;
+        assert_eq!(remaining_q.len(), 1);
+        assert_eq!(remaining_q[0].id, active_rec.id);
         Ok(())
     }
 }
