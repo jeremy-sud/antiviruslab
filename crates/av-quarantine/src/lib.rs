@@ -1,0 +1,24 @@
+//! `av-quarantine`: Encrypted AEAD quarantine vault and SQLite WAL persistence for Aegis EDR.
+//!
+//! Provides:
+//! - Authenticated encryption (`ChaCha20-Poly1305`) with per-artifact random 96-bit nonces,
+//!   metadata-bound AAD, and zeroized 256-bit key handling.
+//! - Crash-safe SQLite WAL catalog (`rusqlite` bundled) for quarantine entries, Layer 1
+//!   hash reputation allowlist/blocklist lookups, and scan telemetry logging.
+//! - Controlled restoration with SHA-256 verification and overwrite protection, plus
+//!   zero-overwrite secure deletion.
+
+pub mod crypto;
+pub mod error;
+pub mod manager;
+pub mod store;
+
+pub use crypto::{
+    EncryptedBlob, MASTER_KEY_LEN, NONCE_LEN, VaultKey, build_aad, decode_nonce_hex, decrypt_blob,
+    encrypt_blob,
+};
+pub use error::{QuarantineError, QuarantineResult};
+pub use manager::{
+    BLOBS_SUBDIR, CATALOG_DB_FILENAME, MASTER_KEY_FILENAME, QuarantineManager, RestoreResult,
+};
+pub use store::{QuarantineRecord, QuarantineStatus, QuarantineStore, TelemetryEvent};

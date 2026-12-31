@@ -1,0 +1,75 @@
+//! `av-cli`: Command-line interface for Aegis EDR on-demand scanning,
+//! encrypted quarantine management, and diagnostics.
+
+mod commands;
+mod error;
+
+use std::process::ExitCode;
+
+use clap::Parser;
+use tracing::error;
+use tracing_subscriber::EnvFilter;
+
+use crate::commands::{Cli, Commands, EXIT_ERROR, run_diagnose, run_quarantine, run_scan};
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+
+    // Direct structured JSON logs to stderr so stdout remains clean for `--json` output.
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+    tracing_subscriber::fmt()
+        .json()
+        .with_writer(std::io::stderr)
+        .with_env_filter(filter)
+        .init();
+
+    let result = match &cli.command {
+        Commands::Scan(args) => run_scan(args, &cli.quarantine_dir, cli.json),
+        Commands::Quarantine(args) => run_quarantine(args, &cli.quarantine_dir, cli.json),
+        Commands::Diagnose(args) => run_diagnose(args, &cli.quarantine_dir, cli.json),
+    };
+
+    match result {
+        Ok(code) => ExitCode::from(code),
+        Err(err) => {
+            if cli.json {
+                let payload = serde_json::json!({
+                    "error": err.to_string(),
+                });
+                eprintln!("{payload}");
+            } else {
+                error!(error = %err, "command failed");
+                eprintln!("Error: {err}");
+            }
+            ExitCode::from(EXIT_ERROR)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clap_parses_all_required_subcommands_and_json_flag() -> Result<(), clap::Error> {
+        let scan = Cli::try_parse_from(["av-cli", "scan", "--json", "/tmp/sample"])?;
+        assert!(scan.json);
+        assert!(matches!(scan.command, Commands::Scan(_)));
+
+        let list = Cli::try_parse_from(["av-cli", "quarantine", "list", "--json"])?;
+        assert!(list.json);
+        assert!(matches!(list.command, Commands::Quarantine(_)));
+
+        let restore = Cli::try_parse_from([
+            "av-cli",
+            "--json",
+            "quarantine",
+            "restore",
+            "1111-2222",
+            "--force",
+        ])?;
+        assert!(restore.json);
+        assert!(matches!(restore.command, Commands::Quarantine(_)));
+        Ok(())
+    }
+}

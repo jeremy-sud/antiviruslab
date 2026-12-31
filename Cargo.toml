@@ -1,0 +1,70 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/av-core",
+    "crates/av-quarantine",
+    "crates/av-monitor",
+    "crates/av-daemon",
+    "crates/av-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+authors = ["Jeremy Alva <deadmooncr@gmail.com>", "Aegis EDR Contributors"]
+repository = "https://github.com/jeremy-sud/antiviruslab"
+readme = "README.md"
+keywords = ["antivirus", "edr", "security", "yara-x", "malware-analysis"]
+categories = ["command-line-utilities", "os"]
+
+[workspace.dependencies]
+# Internal workspace crates
+av-core = { path = "crates/av-core" }
+av-quarantine = { path = "crates/av-quarantine" }
+av-monitor = { path = "crates/av-monitor" }
+
+# Signatures and binary analysis
+yara-x = "1.25"
+goblin = "0.10"
+
+# Cryptography and hashing
+sha2 = "0.10"
+blake3 = "1.8"
+chacha20poly1305 = "0.10"
+zeroize = { version = "1.8", features = ["derive"] }
+hex = "0.4"
+
+# Archive extraction (pure Rust deflate to avoid native C library requirements)
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+tar = "0.4"
+flate2 = "1.1"
+
+# Persistence
+rusqlite = { version = "0.32", features = ["bundled"] }
+
+# Concurrency and async runtime
+rayon = "1.11"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "fs"] }
+
+# CLI, serialization, observability, utilities
+clap = { version = "4.5", features = ["derive", "env"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+walkdir = "2"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

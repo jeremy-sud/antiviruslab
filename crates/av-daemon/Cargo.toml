@@ -1,0 +1,29 @@
+[package]
+name = "av-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords.workspace = true
+categories.workspace = true
+description = "Asynchronous background scanning daemon and event processing pipeline for Aegis EDR."
+
+[lints]
+workspace = true
+
+[dependencies]
+av-core.workspace = true
+av-quarantine.workspace = true
+av-monitor.workspace = true
+clap.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
