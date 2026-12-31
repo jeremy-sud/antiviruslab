@@ -1,0 +1,55 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-and-publish:
+    name: Build Linux Release & Publish
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify tests and Clippy before release
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Build release binaries
+        run: cargo build --release -p av-cli -p av-daemon
+
+      - name: Package release archive and SHA-256 checksums
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          PKG_DIR="aegis-edr-${TAG}-x86_64-unknown-linux-gnu"
+          mkdir -p "${PKG_DIR}"
+          cp target/release/av-cli target/release/av-daemon "${PKG_DIR}/"
+          cp -r rules "${PKG_DIR}/"
+          cp LICENSE NOTICE README.md CHANGELOG.md "${PKG_DIR}/"
+          tar -czf "${PKG_DIR}.tar.gz" "${PKG_DIR}"
+          sha256sum "${PKG_DIR}.tar.gz" > SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            aegis-edr-*-x86_64-unknown-linux-gnu.tar.gz
+            SHA256SUMS.txt
