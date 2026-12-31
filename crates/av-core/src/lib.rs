@@ -8,8 +8,9 @@
 //! - **Defense in Depth:** Evaluates artifacts across 4 layers:
 //!   1. Single-pass `SHA-256` / `BLAKE3` + Shannon entropy and Layer 1 hash reputation lookup.
 //!   2. Native Rust `yara-x` signature scanning with `Ed25519`-verified incremental updates.
-//!   3. Zero-trust `ELF`/`PE` structural inspection via `goblin` plus bounded recursive
-//!      archive extraction (depth capped at [`MAX_ARCHIVE_DEPTH`]).
+//!   3. Zero-trust `ELF`/`PE`/`Mach-O` structural inspection via `goblin`, PE Authenticode
+//!      X.509 certificate verification, obfuscated script analysis, and bounded recursive
+//!      archive extraction (`ZIP`, `TAR`, `GZ`, `XZ`, `BZ2`, `7z`, depth capped at [`MAX_ARCHIVE_DEPTH`]).
 //!   4. Weighted heuristic scoring producing [`Verdict::Clean`], [`Verdict::Suspicious`],
 //!      or [`Verdict::Malicious`], accelerated by an optional LRU [`VerdictCache`].
 
@@ -21,6 +22,8 @@ pub mod feed;
 pub mod hashing;
 pub mod pipeline;
 pub mod reputation;
+pub mod scripts;
+pub mod signature;
 pub mod yara;
 
 pub use archive::{
@@ -44,4 +47,9 @@ pub use pipeline::{
     ScanReport, Verdict,
 };
 pub use reputation::{HashReputation, HashReputationLookup, InMemoryHashStore, NoopHashStore};
+pub use scripts::{ScriptAnomalyKind, ScriptIndicator, ScriptReport, inspect_script};
+pub use signature::{
+    CertificateSummary, DigitalSignatureInfo, InMemoryTrustedSigners, NoopTrustedSigners,
+    TrustedSignerLookup, inspect_pe_authenticode,
+};
 pub use yara::{RuleSeverity, YaraEngine, YaraMatch};

@@ -65,23 +65,32 @@ A continuación consulta `HashReputationLookup`:
 | `high` (valor por defecto) | `75` |
 | `critical` / `severe` | `100` |
 
-### Capa 3 — Inspección estructural (`goblin`) y archivos comprimidos
+### Capa 3 — Inspección estructural (`goblin`), scripts ofuscados y archivos comprimidos
 
-#### Binarios `ELF` y `PE`
+#### Binarios `ELF`, `PE` y `Mach-O`
 - Slicing defensivo con `usize::try_from` y `checked_add`: nunca se llama a helpers que alojen `virtual_size` controlado por el atacante.
 - Anomalías detectadas:
   - `WritableExecutableSection` (`W+X` en sección ELF o PE): peso `45`.
-  - `WritableExecutableSegment` (`PT_LOAD` con `PF_W | PF_X` en ELF): peso `45`.
-  - `MalformedHeader` (firma mágica `\x7fELF` o `MZ`+`PE\0\0` truncada/corrupta): peso `35`.
+  - `WritableExecutableSegment` (`PT_LOAD` en ELF o `LC_SEGMENT` en Mach-O con `W+X`): peso `45`.
+  - `MalformedHeader` (firma mágica `\x7fELF`, `MZ`+`PE\0\0` o Mach-O truncada/corrupta): peso `35`.
   - `HighEntropyCodeSection` (sección ejecutable/código >= 256 B con entropía `> 7.4`): peso `30`.
   - `ExecutableStack` (`PT_GNU_STACK` con `PF_X`): peso `25`.
-  - `SuspiciousPackerSection` (`UPX0`/`UPX1`, `.themida`, `.vmp0`, `.aspack`, etc.): peso `25`.
+  - `SuspiciousPackerSection` (`UPX0`/`UPX1`, `__UPX`, `.themida`, `.vmp0`, `.aspack`, etc.): peso `25`.
+  - `SuspiciousOverlay` (PE con >= 1024 B no referenciados tras última sección y entropía `> 7.4`, excluyendo firma Authenticode válida): peso `25`.
+  - `InvalidDigitalSignature` (tabla `IMAGE_DIRECTORY_ENTRY_SECURITY` corrupta o PKCS#7/X.509 inválido): peso `25`.
+  - `CorruptRichHeader` (checksum XOR del MSVC *Rich Header* manipulado): peso `20`.
+  - `SuspiciousTimestamp` (`TimeDateStamp` PE fuera de rango plausible, excluyendo `0` de builds reproducibles): peso `15`.
   - `SectionOutOfBounds` (offset + tamaño excede el archivo): peso `25`.
-  - `SuspiciousImport` (APIs de inyección como `VirtualAllocEx`, `WriteProcessMemory`, `CreateRemoteThread`, `ptrace`, `memfd_create`): peso proporcional acotado (`15..=45`).
+  - `SuspiciousImport` (APIs de inyección como `VirtualAllocEx`, `WriteProcessMemory`, `CreateRemoteThread`, `ptrace`, `memfd_create`, `task_for_pid`, `mach_vm_write`): peso proporcional acotado (`15..=45`).
+- **Calibración por editores confiables (`TrustedSignerLookup`):** cuando un PE contiene una cadena X.509 válida cuya huella `SHA-256` está registrada en `trusted_signers`, los pesos puramente heurísticos se atenúan al 50% (sin anular nunca blocklist Capa 1 ni coincidencias YARA-X).
 
-#### Archivos comprimidos (`ZIP`, `TAR`, `TAR.GZ`)
-- Detección por números mágicos (`PK\x03\x04`, `\x1f\x8b`, `ustar`).
-- Profundidad máxima estricta: `MAX_ARCHIVE_DEPTH = 3`.
+#### Scripts ofuscados (`av-core::scripts`)
+- Analiza flujos UTF-8 imprimibles (<= 2 MiB) para PowerShell, Bash/sh, Python y JS detectando `-EncodedCommand`, *download-and-execute cradles*, ofuscación por *backticks*, `eval`/`exec`+Base64 y tokens opacos de alta entropía.
+- Decodifica payloads Base64 (UTF-8 y UTF-16LE de PowerShell) de forma acotada (hasta 4 payloads de 64 KiB) y los re-evalúa automáticamente contra Capa 2 YARA-X.
+
+#### Archivos comprimidos (`ZIP`, `TAR`, `GZ`, `XZ`, `BZ2`, `7z`)
+- Detección por números mágicos (`PK\x03\x04`, `\x1f\x8b`, `ustar`, `\xfd7zXZ\x00`, `BZh`, `7z\xbc\xaf\x27\x1c`) usando codecs 100% Rust puro.
+- Profundidad máxima estricta: `MAX_ARCHIVE_DEPTH = 3` y límite de memoria de diccionario de `64 MiB` para LZMA2/XZ/7z.
 - Lectura acotada mediante `std::io::Read::take(budget + 1)` con topes por entrada (`32 MiB`), acumulado (`64 MiB`) y cantidad de entradas (`256`).
 - Si un archivo dispara un límite anti-DoS, el extractor detiene la expansión sin fallo fatal y emite `ARCHIVE_RESOURCE_LIMIT` (peso `40`, marcando el contenedor como `Suspicious`).
 - Cada miembro extraído pasa recursivamente por las capas 1–3 conservando su ruta virtual (`outer.zip!inner.zip!payload`).
@@ -123,6 +132,7 @@ quarantine/
 
 - `quarantine_entries`: inventario y ciclo de vida (`quarantined`, `restored`, `deleted`), rutas, hashes `SHA-256`/`BLAKE3`, veredicto, puntaje, `nonce_hex` y marcas temporales UTC RFC 3339.
 - `hash_reputation`: tabla indexada de hashes confiables (`allow`) y maliciosos (`block`) para Capa 1.
+- `trusted_signers`: huellas `SHA-256` de certificados X.509 de editores confiables para calibración Authenticode.
 - `scan_telemetry`: bitácora persistente de veredictos, puntajes e indicadores serializados en JSON.
 
 ---

@@ -27,6 +27,8 @@ use crate::cache::{FileFingerprint, VerdictCache};
 use crate::error::{EngineError, EngineResult};
 use crate::hashing::{FileMetrics, SinglePassAnalyzer};
 use crate::reputation::{HashReputation, HashReputationLookup, NoopHashStore};
+use crate::scripts::inspect_script;
+use crate::signature::{NoopTrustedSigners, TrustedSignerLookup};
 use crate::yara::{YaraEngine, YaraMatch};
 
 /// Default maximum single file size loaded for deep analysis (100 MiB).
@@ -71,8 +73,10 @@ pub enum IndicatorSource {
     HashReputation,
     /// Layer 2 YARA-X signature match.
     YaraSignature,
-    /// Layer 3 `goblin` ELF/PE structural anomaly.
+    /// Layer 3 `goblin` ELF/PE/Mach-O structural anomaly.
     BinaryStructure,
+    /// Layer 3 script obfuscation or download-execute heuristic.
+    ScriptHeuristic,
     /// Statistical entropy heuristic.
     HeuristicEntropy,
     /// Recursive archive anti-DoS or structural anomaly.
@@ -220,6 +224,7 @@ pub struct DirectoryScanSummary {
 pub struct ScanEngine {
     yara: YaraEngine,
     reputation: Arc<dyn HashReputationLookup>,
+    trusted_signers: Arc<dyn TrustedSignerLookup>,
     cache: Option<Arc<VerdictCache>>,
     config: ScanConfig,
 }
@@ -235,6 +240,7 @@ impl ScanEngine {
         Ok(Self {
             yara,
             reputation: Arc::new(NoopHashStore),
+            trusted_signers: Arc::new(NoopTrustedSigners),
             cache: None,
             config,
         })
@@ -245,6 +251,16 @@ impl ScanEngine {
     /// Complexity: $O(1)$ time and space.
     pub fn with_reputation(mut self, reputation: Arc<dyn HashReputationLookup>) -> Self {
         self.reputation = reputation;
+        self
+    }
+
+    /// Attaches a [`TrustedSignerLookup`] provider used to recognize trusted Authenticode
+    /// X.509 certificate `SHA-256` thumbprints and dampen heuristic false positives on
+    /// legitimately signed software.
+    ///
+    /// Complexity: $O(1)$ time and space.
+    pub fn with_trusted_signers(mut self, trusted_signers: Arc<dyn TrustedSignerLookup>) -> Self {
+        self.trusted_signers = trusted_signers;
         self
     }
 
@@ -578,34 +594,97 @@ impl ScanEngine {
             yara_matches_out.push(matched);
         }
 
-        // Layer 3: Structural binary inspection via goblin.
-        let binary_report = inspect_binary(data);
+        // Layer 3: Structural binary inspection via goblin (ELF, PE, Mach-O + Authenticode).
+        let mut binary_report = inspect_binary(data);
         let relevant_binary = binary_report.is_relevant();
         if relevant_binary {
+            let mut is_trusted_publisher = false;
+            if let Some(ref mut sig) = binary_report.digital_signature
+                && sig.structure_valid
+            {
+                for cert in &sig.certificates {
+                    if self
+                        .trusted_signers
+                        .is_trusted_thumbprint(&cert.sha256_thumbprint)?
+                    {
+                        sig.trusted_publisher = true;
+                        is_trusted_publisher = true;
+                        break;
+                    }
+                }
+            }
+
+            // Dampen purely heuristic structural weights by 50% when validly signed by an
+            // explicitly trusted publisher (never overrides deterministic Layer 1 or YARA hits).
             for anomaly in &binary_report.anomalies {
+                let effective_weight = if is_trusted_publisher {
+                    anomaly.severity_weight / 2
+                } else {
+                    anomaly.severity_weight
+                };
+                if effective_weight > 0 {
+                    indicators_out.push(Indicator {
+                        source: IndicatorSource::BinaryStructure,
+                        code: format!("{:?}", anomaly.kind).to_uppercase(),
+                        description: anomaly.detail.clone(),
+                        weight: effective_weight,
+                        context: context.clone(),
+                    });
+                }
+            }
+        } else if !is_archive {
+            // Layer 3b: Obfuscated script heuristic analysis + YARA re-scan on decoded payloads.
+            let script_report = inspect_script(data);
+            for ind in &script_report.indicators {
                 indicators_out.push(Indicator {
-                    source: IndicatorSource::BinaryStructure,
-                    code: format!("{:?}", anomaly.kind).to_uppercase(),
-                    description: anomaly.detail.clone(),
-                    weight: anomaly.severity_weight,
+                    source: IndicatorSource::ScriptHeuristic,
+                    code: format!("{:?}", ind.kind).to_uppercase(),
+                    description: ind.detail.clone(),
+                    weight: ind.weight,
                     context: context.clone(),
                 });
             }
-        } else if !is_archive
-            && metrics.size_bytes >= 1024
-            && metrics.shannon_entropy > self.config.high_file_entropy_threshold
-        {
-            // Non-binary, non-archive high-entropy blob (e.g., encrypted shellcode/dropper payload).
-            indicators_out.push(Indicator {
-                source: IndicatorSource::HeuristicEntropy,
-                code: "HIGH_ENTROPY_PAYLOAD".to_string(),
-                description: format!(
-                    "payload Shannon entropy ({:.2}) exceeds threshold ({:.2})",
-                    metrics.shannon_entropy, self.config.high_file_entropy_threshold
-                ),
-                weight: 30,
-                context,
-            });
+
+            for (idx, decoded) in script_report.decoded_payloads.iter().enumerate() {
+                let decoded_matches = self.yara.scan_bytes(decoded)?;
+                let decoded_ctx = match &context {
+                    Some(parent) => Some(format!("{parent}!<decoded_script_{idx}>")),
+                    None => Some(format!("<decoded_script_{idx}>")),
+                };
+                for matched in decoded_matches {
+                    let weight = matched.severity.default_weight();
+                    indicators_out.push(Indicator {
+                        source: IndicatorSource::YaraSignature,
+                        code: format!("YARA_{}", matched.rule_name),
+                        description: matched.description.clone().unwrap_or_else(|| {
+                            format!(
+                                "matched YARA rule '{}' inside decoded script payload",
+                                matched.rule_name
+                            )
+                        }),
+                        weight,
+                        context: decoded_ctx.clone(),
+                    });
+                    yara_matches_out.push(matched);
+                }
+            }
+
+            if !script_report.is_relevant()
+                && metrics.size_bytes >= 1024
+                && metrics.shannon_entropy > self.config.high_file_entropy_threshold
+            {
+                // Non-binary, non-archive high-entropy blob (e.g., encrypted shellcode/dropper payload).
+                indicators_out.push(Indicator {
+                    source: IndicatorSource::HeuristicEntropy,
+                    code: "HIGH_ENTROPY_PAYLOAD".to_string(),
+                    description: format!(
+                        "payload Shannon entropy ({:.2}) exceeds threshold ({:.2})",
+                        metrics.shannon_entropy, self.config.high_file_entropy_threshold
+                    ),
+                    weight: 30,
+                    context,
+                });
+            }
         }
 
         Ok(relevant_binary.then_some(binary_report))
@@ -724,6 +803,35 @@ mod tests {
         assert_eq!(summary.suspicious_count, 1);
         assert_eq!(summary.malicious_count, 1);
         assert_eq!(summary.error_count, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn pipeline_catches_yara_inside_utf16le_obfuscated_powershell_script() -> EngineResult<()> {
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+
+        let eicar_str = std::str::from_utf8(EICAR_BYTES)
+            .map_err(|err| EngineError::InvalidConfiguration(err.to_string()))?;
+        let utf16le: Vec<u8> = eicar_str
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        let script = format!(
+            "powershell.exe -EncodedCommand {}",
+            STANDARD.encode(utf16le)
+        );
+
+        let engine = ScanEngine::new(YaraEngine::from_source(EICAR_RULE)?, ScanConfig::default())?;
+        let report = engine.scan_bytes("dropper.ps1", script.as_bytes())?;
+        assert_eq!(report.verdict, Verdict::Malicious);
+        assert_eq!(report.yara_matches.len(), 1);
+        assert!(
+            report
+                .indicators
+                .iter()
+                .any(|i| i.source == IndicatorSource::ScriptHeuristic)
+        );
         Ok(())
     }
 }

@@ -1,0 +1,40 @@
+[package]
+name = "av-core-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+av-core = { path = "../crates/av-core" }
+
+[[bin]]
+name = "fuzz_binary"
+path = "fuzz_targets/fuzz_binary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_archive"
+path = "fuzz_targets/fuzz_archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_script"
+path = "fuzz_targets/fuzz_script.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_pipeline"
+path = "fuzz_targets/fuzz_pipeline.rs"
+test = false
+doc = false
+bench = false

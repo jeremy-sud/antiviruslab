@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024-orange.svg)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-v0.2.0-brightgreen.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.3.0-brightgreen.svg)](CHANGELOG.md)
 [![CI](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml/badge.svg)](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml)
 
 **Aegis EDR (AntivirusLab)** es un motor Antivirus y EDR **100% libre y de código abierto** bajo licencia **Apache 2.0**, escrito íntegramente en **Rust (Edition 2024)** con enfoque *Zero-Trust Parsing*, seguridad de memoria (`unsafe_code = "forbid"`), alta velocidad paralela y cero dependencias propietarias.
@@ -16,7 +16,7 @@ Diseñado con prioridad en **Linux** y arquitectura modular extensible a **Windo
 - **Pipeline Defense in Depth (4 capas):**
   1. **Capa 1 — Reputación rápida de hashes:** cálculo simultáneo en una sola pasada de `SHA-256`, `BLAKE3` y entropía de Shannon (`O(n)` tiempo, `O(1)` memoria) + consulta a listas `allowlist`/`blocklist` en SQLite WAL.
   2. **Capa 2 — Motor de firmas `yara-x`:** compilación y evaluación nativa en Rust (sin bindings C heredados de `libyara`), segura entre hilos y protegida con timeout anti-DoS.
-  3. **Capa 3 — Inspección estructural Zero-Trust (`goblin`) y archivos comprimidos:** análisis de cabeceras `ELF` (32/64) y `PE` (32/64) detectando secciones/segmentos `W+X`, stack ejecutable (`PT_GNU_STACK`), entropía `> 7.4` en código, secciones de packers (`UPX`, `Themida`, `VMProtect`), imports de inyección y cabeceras corruptas; además de extracción recursiva acotada (`ZIP`, `TAR`, `TAR.GZ`) con tope estricto de profundidad `3` y límites anti-zip-bomb.
+  3. **Capa 3 — Inspección estructural Zero-Trust (`goblin`), scripts ofuscados y archivos comprimidos:** análisis de cabeceras `ELF` (32/64), `PE` (32/64 con Authenticode X.509, *timestomping*, *overlays* y *Rich Header*) y `Mach-O` (32/64/Fat); de-ofuscación de scripts PowerShell/Bash/Python/JS (incluyendo decodificación UTF-16LE Base64 re-escaneada por YARA-X); y extracción recursiva 100% Rust puro (`ZIP`, `TAR`, `GZ`, `XZ`, `BZ2`, `7z`) con tope estricto de profundidad `3` y límites anti-zip-bomb/diccionario (`64 MiB`).
   4. **Capa 4 — Scoring heurístico ponderado:** correlación de indicadores en un puntaje normalizado `[0, 100]` con veredictos claros: `clean`, `suspicious` o `malicious`.
 - **Cuarentena cifrada AEAD (`ChaCha20-Poly1305`):**
   - Nonce CSPRNG único de 96 bits por muestra aislada.
@@ -180,7 +180,16 @@ cargo run -p av-cli -- hash import ./reputation_feed.csv --json
 cargo run -p av-cli -- hash remove <HASH_64HEX> --json
 ```
 
-### 5. Actualización firmada de reglas YARA-X (`Ed25519`)
+### 5. Editores confiables Authenticode (`av-cli signer`)
+
+```bash
+# Confiar en la huella SHA-256 de un certificado X.509 para reducir falsos positivos heurísticos
+cargo run -p av-cli -- signer trust <CERT_SHA256_64HEX> --publisher "Acme Corp" --json
+cargo run -p av-cli -- signer list --json
+cargo run -p av-cli -- signer remove <CERT_SHA256_64HEX> --json
+```
+
+### 6. Actualización firmada de reglas YARA-X (`Ed25519`)
 
 ```bash
 # Generar par de claves Ed25519 (mantén secret_key_hex fuera de línea)
@@ -196,7 +205,7 @@ cargo run -p av-cli -- rules verify --bundle ./rules_bundle --public-key <PUBLIC
 cargo run -p av-cli -- rules update --bundle ./rules_bundle --public-key <PUBLIC_HEX> --rules ./rules --json
 ```
 
-### 6. Servicio en segundo plano (`av-daemon`) y `systemd`
+### 7. Servicio en segundo plano (`av-daemon`) y `systemd`
 
 ```bash
 # Arranque usando configuración declarativa TOML (soporta SIGHUP para recarga en caliente)

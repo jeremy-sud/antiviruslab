@@ -213,7 +213,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "av-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "av-core",
  "av-quarantine",
@@ -229,24 +229,30 @@ dependencies = [
 
 [[package]]
 name = "av-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
+ "base64",
  "blake3",
+ "bzip2-rs",
  "chrono",
+ "der-parser",
  "ed25519-dalek",
  "flate2",
  "getrandom 0.4.4",
  "goblin",
  "hex",
+ "lzma-rust2",
  "rayon",
  "serde",
  "serde_json",
+ "sevenz-rust2",
  "sha2 0.10.9",
  "tar",
  "tempfile",
  "thiserror 2.0.27",
  "tracing",
  "walkdir",
+ "x509-parser",
  "yara-x",
  "zeroize",
  "zip",
@@ -254,7 +260,7 @@ dependencies = [
 
 [[package]]
 name = "av-daemon"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "av-core",
  "av-monitor",
@@ -272,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "av-monitor"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "nix",
@@ -286,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "av-quarantine"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "av-core",
  "chacha20poly1305",
@@ -392,6 +398,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 dependencies = [
  "allocator-api2",
+]
+
+[[package]]
+name = "bzip2-rs"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beeb59e7e4c811ab37cc73680c798c7a5da77fc9989c62b09138e31ee740f735"
+dependencies = [
+ "crc32fast",
+ "tinyvec",
 ]
 
 [[package]]
@@ -1625,6 +1641,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "lzma-rust2"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
+dependencies = [
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2423,6 +2448,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sevenz-rust2"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efc3f083f72b3e6eb599b32659a3fad0297d5b0eb36ba219c56c7143c3fc768d"
+dependencies = [
+ "crc32fast",
+ "flate2",
+ "js-sys",
+ "lzma-rust2",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "sha1"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2739,6 +2777,12 @@ dependencies = [
  "num-conv",
  "time-core",
 ]
+
+[[package]]
+name = "tinyvec"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tinyzip"

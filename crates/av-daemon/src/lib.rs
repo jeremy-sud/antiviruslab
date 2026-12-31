@@ -414,8 +414,10 @@ fn build_engine(
         ..ScanConfig::default()
     };
     let reputation = quarantine.reputation_store()?;
+    let rep_for_hashes = Arc::clone(&reputation);
     let engine = ScanEngine::new(yara, scan_cfg)?
-        .with_reputation(reputation)
+        .with_reputation(rep_for_hashes)
+        .with_trusted_signers(reputation)
         .with_verdict_cache(Arc::clone(cache));
     Ok(engine)
 }

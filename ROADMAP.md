@@ -12,8 +12,8 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 | :--- | :--- | :---: | :--- |
 | **`v0.1.0`** | **Bootstrap del motor y bóveda AEAD** | ✅ Completado | Workspace modular, `av-core` 4 capas, `av-quarantine` AEAD + SQLite WAL, `av-monitor`/`av-daemon` base y `av-cli --json`. |
 | **`v0.2.0`** | **Protección en tiempo real Linux y firmas incrementales** | ✅ Completado | Backend nativo `fanotify` (on-access), caché LRU de veredictos, CLI de hashes Capa 1, feeds `Ed25519` atómicos y `systemd` + `SIGHUP`. |
-| **`v0.3.0`** | **Análisis binario avanzado y heurística calibrada** | 🚧 Siguiente | Soporte `Mach-O`, validación de firmas digitales (Authenticode/ELF), detección avanzada de packers/ofuscación y tuning de falsos positivos. |
-| **`v0.4.0`** | **Telemetría EDR con eBPF y correlación conductual** | 📋 Planificado | Sondas eBPF (`execve`, sockets, `memfd_create`, `ptrace`), motor de correlación de procesos y exportación OpenTelemetry / SIEM (ECS/CEF). |
+| **`v0.3.0`** | **Análisis binario avanzado y heurística calibrada** | ✅ Completado | Soporte `Mach-O` (32/64/Fat), Authenticode X.509 + `trusted_signers`, heurísticas PE/scripts ofuscados, `XZ`/`BZIP2`/`7z` y fuzzing (`cargo-fuzz` + CI). |
+| **`v0.4.0`** | **Telemetría EDR con eBPF y correlación conductual** | 🚧 Siguiente | Sondas eBPF (`execve`, sockets, `memfd_create`, `ptrace`), motor de correlación de procesos y exportación OpenTelemetry / SIEM (ECS/CEF). |
 | **`v0.5.0`** | **Soporte multiplataforma Windows y empaquetado** | 📋 Planificado | Integración `ETW`/`AMSI`, servicio Windows nativo, instaladores `.deb`/`.rpm`/`.msi` y binarios reproducibles. |
 | **`v1.0.0`** | **Release estable de producción (LTS)** | 🎯 Objetivo | Auditoría externa de seguridad/fuzzing continuo, estabilidad de API/CLI/esquema SQLite y soporte de largo plazo. |
 
@@ -49,19 +49,19 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 
 ---
 
-### `v0.3.0` — Análisis binario avanzado y calibración de falsos positivos 🚧
+### `v0.3.0` — Análisis binario avanzado y calibración de falsos positivos ✅
 
-**Objetivo:** Aumentar la precisión de detección estática manteniendo una tasa mínima de falsos positivos en software legítimo.
+**Estado:** Completado (`2026-12-30`).
 
-- [ ] **Soporte `Mach-O` (macOS):** inspección de segmentos `__TEXT`/`__DATA`, permisos `W+X` y entropía por sección con `goblin`.
-- [ ] **Verificación de firmas digitales:** inspección de firmas Authenticode en `PE` y listas de confianza por certificado para reducir falsos positivos en software firmado.
-- [ ] **Heurística avanzada de binarios y scripts:** detección de *timestomping*, anomalías de Overlay/Rich Header en PE, scripts PowerShell/Bash ofuscados (Base64/entropía de tokens) y extracción de strings sospechosas.
-- [ ] **Extracción de archivos extendida:** soporte seguro acotado para `7z` y `XZ`/`BZIP2` manteniendo los límites estrictos de profundidad `3` y cuota de memoria.
-- [ ] **Fuzzing continuo (`cargo-fuzz`):** objetivos fuzz para `inspect_binary`, `extract_recursive` y el pipeline completo de `av-core` garantizando resistencia frente a inputs adversarios.
+- [x] **Soporte `Mach-O` (macOS):** inspección de binarios `Mach-O` 32/64-bit y Universal Fat (`goblin`), permisos `W+X` en segmentos, entropía por sección de código (`> 7.4`), packers, imports macOS de alto riesgo y distinción segura frente a archivos `.class` de Java.
+- [x] **Verificación de firmas digitales (PE Authenticode + `trusted_signers`):** parseo defensivo de `IMAGE_DIRECTORY_ENTRY_SECURITY` (`WIN_CERTIFICATE` + PKCS#7/CMS X.509 vía `der-parser` y `x509-parser`), extracción de huellas `SHA-256`, tabla persistente `trusted_signers` en SQLite WAL (`av-cli signer trust/list/remove`) y atenuación calibrada de falsos positivos heurísticos.
+- [x] **Heurística avanzada de binarios y scripts:** detección PE de *timestomping* (`TimeDateStamp`), *overlays* de alta entropía (`> 7.4`), integridad XOR del MSVC *Rich Header* y analizador de scripts ofuscados (`av-core::scripts`) con decodificación acotada Base64/UTF-16LE de PowerShell re-escaneada por YARA-X.
+- [x] **Extracción de archivos extendida:** soporte 100% Rust puro y acotado para `XZ`/`TAR.XZ` (`lzma-rust2`), `BZIP2`/`TAR.BZ2` (`bzip2-rs`) y `7z` (`sevenz-rust2`) con tope de profundidad `3` y límite de memoria de diccionario de `64 MiB`.
+- [x] **Fuzzing continuo (`cargo-fuzz` + regresión CI):** 4 targets `libFuzzer` en `fuzz/` (`fuzz_binary`, `fuzz_archive`, `fuzz_script`, `fuzz_pipeline`) más suite determinista de mutación adversaria en `crates/av-core/tests/adversarial_fuzz.rs`.
 
 ---
 
-### `v0.4.0` — Telemetría de procesos eBPF y correlación EDR 📋
+### `v0.4.0` — Telemetría de procesos eBPF y correlación EDR 🚧
 
 **Objetivo:** Evolucionar de antivirus basado en archivos a EDR con visibilidad conductual de procesos y red.
 

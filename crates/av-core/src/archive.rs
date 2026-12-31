@@ -1,15 +1,20 @@
-//! Bounded recursive archive extraction (`ZIP`, `TAR`, `TAR.GZ`) with Anti-DoS / Zip-Bomb protection.
+//! Bounded recursive archive extraction (`ZIP`, `TAR`, `TAR.GZ`, `XZ`/`TAR.XZ`, `BZIP2`/`TAR.BZ2`, `7z`)
+//! with Anti-DoS / Zip-Bomb protection.
 //!
 //! Security guarantees:
 //! - Hard nesting depth cap of [`MAX_ARCHIVE_DEPTH`] (`3`) levels.
 //! - Per-entry and cumulative extracted byte ceilings enforced via bounded [`std::io::Read::take`].
+//! - Dictionary memory ceilings (`64 MiB`) on LZMA2 / XZ / 7z decoders to stop memory-bomb headers.
 //! - Maximum entry count limit to defeat million-empty-file archive bombs.
 //! - Corrupt or truncated archives never panic; they produce structured warnings and safe errors.
 
 use std::io::{Cursor, Read};
 
+use bzip2_rs::DecoderReader as Bz2Decoder;
 use flate2::read::GzDecoder;
+use lzma_rust2::XzReader;
 use serde::{Deserialize, Serialize};
+use sevenz_rust2::{ArchiveReader as SevenZReader, EntryDecision, Password as SevenZPassword};
 
 use crate::error::{EngineError, EngineResult};
 
@@ -25,6 +30,9 @@ pub const DEFAULT_MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 /// Default maximum number of entries extracted across an entire archive tree.
 pub const DEFAULT_MAX_ENTRIES: usize = 256;
 
+/// Memory ceiling in KiB applied to LZMA2/XZ and 7z decoder dictionaries (64 MiB).
+const DECODER_MEMORY_LIMIT_KB: usize = 64 * 1024;
+
 /// Recognized container archive formats supported for bounded recursive inspection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -35,6 +43,12 @@ pub enum ArchiveKind {
     Tar,
     /// Gzip-compressed stream (inspected as `tar.gz` or single compressed payload).
     Gzip,
+    /// XZ / LZMA2 compressed stream (inspected as `tar.xz` or single compressed payload).
+    Xz,
+    /// BZIP2 compressed stream (inspected as `tar.bz2` or single compressed payload).
+    Bzip2,
+    /// 7-Zip (`7z`) container archive (`37 7A BC AF 27 1C`).
+    SevenZip,
 }
 
 /// Anti-DoS resource ceilings for recursive archive extraction.
@@ -110,6 +124,15 @@ pub fn detect_archive_kind(data: &[u8]) -> Option<ArchiveKind> {
     if data.len() >= 4 && (data.starts_with(b"PK\x03\x04") || data.starts_with(b"PK\x05\x06")) {
         return Some(ArchiveKind::Zip);
     }
+    if data.len() >= 6 && data.starts_with(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]) {
+        return Some(ArchiveKind::SevenZip);
+    }
+    if data.len() >= 6 && data.starts_with(&[0xFD, b'7', b'z', b'X', b'Z', 0x00]) {
+        return Some(ArchiveKind::Xz);
+    }
+    if data.len() >= 4 && data.starts_with(b"BZh") && (b'1'..=b'9').contains(&data[3]) {
+        return Some(ArchiveKind::Bzip2);
+    }
     if data.len() >= 2 && data[0] == 0x1F && data[1] == 0x8B {
         return Some(ArchiveKind::Gzip);
     }
@@ -120,7 +143,7 @@ pub fn detect_archive_kind(data: &[u8]) -> Option<ArchiveKind> {
 }
 
 /// Recursively extracts archive contents up to `limits.max_depth` (hard-capped at `3`),
-/// enforcing per-entry byte limits, cumulative byte limits, and entry count caps.
+/// enforcing per-entry byte limits, cumulative byte limits, decoder memory limits, and entry count caps.
 ///
 /// Malformed or truncated archives are handled gracefully without panicking and are
 /// reported via [`ArchiveExtractionResult::warnings`].
@@ -153,15 +176,12 @@ struct ExtractionState {
 }
 
 impl ExtractionState {
-    /// Computes the maximum bytes still permitted for the next single extraction read.
     fn remaining_budget(&self) -> u64 {
         let remaining_total = self.limits.max_total_bytes.saturating_sub(self.total_bytes);
         remaining_total.min(self.limits.max_entry_bytes)
     }
 
-    /// Reads at most `budget` bytes from `reader`, returning `Ok(None)` if the stream
-    /// overflows the budget (marking `limit_triggered = true`).
-    fn read_bounded<R: Read>(
+    fn read_bounded<R: Read + ?Sized>(
         &mut self,
         reader: &mut R,
         virtual_path: &str,
@@ -193,7 +213,6 @@ impl ExtractionState {
         Ok(Some(buf))
     }
 
-    /// Registers an extracted payload and recursively expands it if it is itself an archive.
     fn record_and_recurse(&mut self, virtual_path: String, depth: usize, data: Vec<u8>) {
         if self.result.entries.len() >= self.limits.max_entries {
             self.result.limit_triggered = true;
@@ -239,7 +258,58 @@ fn extract_level(
     match kind {
         ArchiveKind::Zip => extract_zip(parent_path, data, depth, state),
         ArchiveKind::Tar => extract_tar(parent_path, data, depth, state),
-        ArchiveKind::Gzip => extract_gzip(parent_path, data, depth, state),
+        ArchiveKind::Gzip => extract_single_stream(
+            parent_path,
+            "<gunzip>",
+            "gzip",
+            GzDecoder::new(Cursor::new(data)),
+            depth,
+            state,
+        ),
+        ArchiveKind::Xz => extract_single_stream(
+            parent_path,
+            "<unxz>",
+            "xz",
+            XzReader::new_mem_limit(Cursor::new(data), true, DECODER_MEMORY_LIMIT_KB as u32),
+            depth,
+            state,
+        ),
+        ArchiveKind::Bzip2 => extract_single_stream(
+            parent_path,
+            "<bunzip2>",
+            "bzip2",
+            Bz2Decoder::new(Cursor::new(data)),
+            depth,
+            state,
+        ),
+        ArchiveKind::SevenZip => extract_sevenz(parent_path, data, depth, state),
+    }
+}
+
+fn extract_single_stream<R: Read>(
+    parent_path: &str,
+    virtual_suffix: &str,
+    codec_label: &str,
+    mut decoder: R,
+    depth: usize,
+    state: &mut ExtractionState,
+) {
+    let virtual_path = format!("{parent_path}!{virtual_suffix}");
+    match state.read_bounded(&mut decoder, &virtual_path) {
+        Ok(Some(decompressed)) => {
+            if detect_archive_kind(&decompressed) == Some(ArchiveKind::Tar) {
+                extract_tar(parent_path, &decompressed, depth, state);
+            } else {
+                state.record_and_recurse(virtual_path, depth, decompressed);
+            }
+        }
+        Ok(None) => {}
+        Err(err) => {
+            state
+                .result
+                .warnings
+                .push(format!("corrupt {codec_label} '{parent_path}': {err}"));
+        }
     }
 }
 
@@ -287,7 +357,6 @@ fn extract_zip(parent_path: &str, data: &[u8], depth: usize, state: &mut Extract
         };
         let virtual_path = format!("{parent_path}!{member_name}");
 
-        // Fast header-based rejection before reading a single decompressed byte.
         let declared_size = member.size();
         if declared_size > state.limits.max_entry_bytes
             || state.total_bytes.saturating_add(declared_size) > state.limits.max_total_bytes
@@ -308,6 +377,78 @@ fn extract_zip(parent_path: &str, data: &[u8], depth: usize, state: &mut Extract
                 ));
             }
         }
+    }
+}
+
+fn extract_sevenz(parent_path: &str, data: &[u8], depth: usize, state: &mut ExtractionState) {
+    let cursor = Cursor::new(data);
+    let mut reader = match SevenZReader::new_with_memory_limit(
+        cursor,
+        SevenZPassword::empty(),
+        DECODER_MEMORY_LIMIT_KB,
+    ) {
+        Ok(r) => r,
+        Err(err) => {
+            state
+                .result
+                .warnings
+                .push(format!("corrupt or unsupported 7z '{parent_path}': {err}"));
+            return;
+        }
+    };
+
+    let mut extracted_batch: Vec<(String, Vec<u8>)> = Vec::new();
+    let res = reader.for_each_entries_with_decision(|entry, entry_reader| {
+        if entry.is_directory() {
+            return Ok(EntryDecision::Continue);
+        }
+        if state.result.entries.len() + extracted_batch.len() >= state.limits.max_entries {
+            state.result.limit_triggered = true;
+            state.result.warnings.push(format!(
+                "7z '{parent_path}' exceeded max entry count ({})",
+                state.limits.max_entries
+            ));
+            return Ok(EntryDecision::Stop);
+        }
+
+        let member_name = sanitize_member_name(entry.name());
+        let virtual_path = format!("{parent_path}!{member_name}");
+
+        let declared_size = entry.size();
+        if declared_size > state.limits.max_entry_bytes
+            || state.total_bytes.saturating_add(declared_size) > state.limits.max_total_bytes
+        {
+            state.result.limit_triggered = true;
+            state.result.warnings.push(format!(
+                "7z member '{virtual_path}' declares {declared_size} uncompressed bytes, exceeding safety limit"
+            ));
+            return Ok(EntryDecision::Stop);
+        }
+
+        match state.read_bounded(entry_reader, &virtual_path) {
+            Ok(Some(bytes)) => {
+                extracted_batch.push((virtual_path, bytes));
+                Ok(EntryDecision::Continue)
+            }
+            Ok(None) => Ok(EntryDecision::Stop),
+            Err(err) => {
+                state.result.warnings.push(format!(
+                    "failed decompressing 7z member '{virtual_path}': {err}"
+                ));
+                Ok(EntryDecision::Stop)
+            }
+        }
+    });
+
+    if let Err(err) = res {
+        state
+            .result
+            .warnings
+            .push(format!("error iterating 7z archive '{parent_path}': {err}"));
+    }
+
+    for (virtual_path, bytes) in extracted_batch {
+        state.record_and_recurse(virtual_path, depth, bytes);
     }
 }
 
@@ -368,31 +509,6 @@ fn extract_tar(parent_path: &str, data: &[u8], depth: usize, state: &mut Extract
     }
 }
 
-fn extract_gzip(parent_path: &str, data: &[u8], depth: usize, state: &mut ExtractionState) {
-    let mut decoder = GzDecoder::new(Cursor::new(data));
-    let virtual_path = format!("{parent_path}!<gunzip>");
-
-    match state.read_bounded(&mut decoder, &virtual_path) {
-        Ok(Some(decompressed)) => {
-            // If the decompressed stream is a TAR archive, expand it at the same depth
-            // so `.tar.gz` counts as a single archive layer rather than two.
-            if detect_archive_kind(&decompressed) == Some(ArchiveKind::Tar) {
-                extract_tar(parent_path, &decompressed, depth, state);
-            } else {
-                state.record_and_recurse(virtual_path, depth, decompressed);
-            }
-        }
-        Ok(None) => {}
-        Err(err) => {
-            state
-                .result
-                .warnings
-                .push(format!("corrupt gzip '{parent_path}': {err}"));
-        }
-    }
-}
-
-/// Normalizes archive member names for safe logging/reporting without path traversal artifacts.
 fn sanitize_member_name(name: &str) -> String {
     name.replace(['\0', '\r', '\n'], "_")
         .trim_start_matches('/')
@@ -402,6 +518,9 @@ fn sanitize_member_name(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::io::Write;
+
+    use lzma_rust2::{XzOptions, XzWriter};
+    use sevenz_rust2::{ArchiveEntry as SevenZEntry, ArchiveWriter as SevenZWriter};
 
     use super::*;
 
@@ -429,7 +548,6 @@ mod tests {
 
         let result = extract_recursive("l1.zip", &level1, &ArchiveLimits::default())?;
         assert!(result.limit_triggered);
-        // Should extract l2.zip (depth 1), l3.zip (depth 2), l4.zip (depth 3), and stop before depth 4.
         assert!(result.entries.iter().all(|e| e.depth <= MAX_ARCHIVE_DEPTH));
         assert!(
             !result
@@ -459,11 +577,57 @@ mod tests {
     }
 
     #[test]
-    fn handles_corrupt_zip_without_panicking() -> EngineResult<()> {
-        let corrupt = b"PK\x03\x04corrupted_truncated_zip_header";
-        let result = extract_recursive("corrupt.zip", corrupt, &ArchiveLimits::default())?;
-        assert!(result.entries.is_empty());
-        assert!(!result.warnings.is_empty());
+    fn extracts_xz_and_7z_and_handles_corrupt_bzip2_safely()
+    -> Result<(), Box<dyn std::error::Error>> {
+        // 1. XZ compression + extraction
+        let payload = b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*";
+        let mut xz_writer = XzWriter::new(Vec::new(), XzOptions::with_preset(1))?;
+        xz_writer.write_all(payload)?;
+        let xz_bytes = xz_writer.finish()?;
+        assert_eq!(detect_archive_kind(&xz_bytes), Some(ArchiveKind::Xz));
+
+        let xz_res = extract_recursive("sample.xz", &xz_bytes, &ArchiveLimits::default())?;
+        assert_eq!(xz_res.entries.len(), 1);
+        assert_eq!(xz_res.entries[0].data.as_slice(), payload);
+
+        // 2. 7z compression + bounded extraction
+        let mut sz_cursor = Cursor::new(Vec::new());
+        {
+            let mut sz_writer = SevenZWriter::new(&mut sz_cursor)?;
+            let entry = SevenZEntry::new_file("eicar.txt");
+            sz_writer.push_archive_entry(entry, Some(Cursor::new(payload)))?;
+            sz_writer.finish()?;
+        }
+        let sz_bytes = sz_cursor.into_inner();
+        assert_eq!(detect_archive_kind(&sz_bytes), Some(ArchiveKind::SevenZip));
+
+        let sz_res = extract_recursive("sample.7z", &sz_bytes, &ArchiveLimits::default())?;
+        assert_eq!(sz_res.entries.len(), 1);
+        assert_eq!(sz_res.entries[0].data.as_slice(), payload);
+        assert!(sz_res.entries[0].virtual_path.ends_with("eicar.txt"));
+
+        // 3. Valid minimal bzip2 stream encoding "hello" (41 bytes)
+        let valid_bz2: &[u8] = &[
+            0x42, 0x5A, 0x68, 0x39, 0x31, 0x41, 0x59, 0x26, 0x53, 0x59, 0x19, 0x31, 0x65, 0x3D,
+            0x00, 0x00, 0x00, 0x81, 0x00, 0x02, 0x44, 0xA0, 0x00, 0x21, 0x9A, 0x68, 0x33, 0x4D,
+            0x07, 0x33, 0x8B, 0xB9, 0x22, 0x9C, 0x28, 0x48, 0x0C, 0x98, 0xB2, 0x9E, 0x80,
+        ];
+        assert_eq!(detect_archive_kind(valid_bz2), Some(ArchiveKind::Bzip2));
+        let bz2_res = extract_recursive("hello.bz2", valid_bz2, &ArchiveLimits::default())?;
+        assert_eq!(bz2_res.entries.len(), 1);
+        assert_eq!(bz2_res.entries[0].data.as_slice(), b"hello");
+
+        // 4. Corrupt streams must never panic
+        for (name, bytes) in [
+            ("corrupt.zip", b"PK\x03\x04broken".as_slice()),
+            ("corrupt.xz", &[0xFD, b'7', b'z', b'X', b'Z', 0x00, 0xFF]),
+            ("corrupt.bz2", b"BZh9corrupted_stream"),
+            ("corrupt.7z", &[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00]),
+        ] {
+            let res = extract_recursive(name, bytes, &ArchiveLimits::default())?;
+            assert!(res.entries.is_empty());
+            assert!(!res.warnings.is_empty());
+        }
         Ok(())
     }
 }

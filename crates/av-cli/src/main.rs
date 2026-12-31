@@ -13,6 +13,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::commands::{
     Cli, Commands, EXIT_ERROR, run_diagnose, run_hash, run_quarantine, run_rules, run_scan,
+    run_signer,
 };
 
 fn main() -> ExitCode {
@@ -30,6 +31,7 @@ fn main() -> ExitCode {
         Commands::Scan(args) => run_scan(args, &cli.quarantine_dir, cli.json),
         Commands::Quarantine(args) => run_quarantine(args, &cli.quarantine_dir, cli.json),
         Commands::Hash(args) => run_hash(args, &cli.quarantine_dir, cli.json),
+        Commands::Signer(args) => run_signer(args, &cli.quarantine_dir, cli.json),
         Commands::Rules(args) => run_rules(args, cli.json),
         Commands::Diagnose(args) => run_diagnose(args, &cli.quarantine_dir, cli.json),
     };

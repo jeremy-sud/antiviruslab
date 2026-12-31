@@ -7,7 +7,10 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use av_core::{EngineError, EngineResult, HashReputation, HashReputationLookup, ScanReport};
+use av_core::{
+    EngineError, EngineResult, HashReputation, HashReputationLookup, ScanReport,
+    TrustedSignerLookup,
+};
 use chrono::Utc;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -125,6 +128,17 @@ pub struct HashImportSummary {
     pub imported: usize,
     /// Number of empty or comment lines skipped (always `0` for JSON arrays).
     pub skipped: usize,
+}
+
+/// Persisted trusted X.509 publisher certificate entry stored in SQLite WAL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustedSignerEntry {
+    /// Lowercase 64-character hex `SHA-256` thumbprint of the X.509 DER certificate.
+    pub thumbprint_sha256: String,
+    /// Human-readable publisher or vendor name.
+    pub publisher_name: String,
+    /// RFC 3339 UTC timestamp when the signer was added or updated.
+    pub added_at: String,
 }
 
 /// Persisted audit record of a completed scan event stored in SQLite telemetry.
@@ -484,6 +498,84 @@ impl QuarantineStore {
         })
     }
 
+    /// Registers or updates a trusted X.509 publisher certificate `SHA-256` thumbprint.
+    ///
+    /// Complexity: $O(\log N)$ B-tree upsert.
+    pub fn upsert_trusted_signer(
+        &self,
+        thumbprint_sha256: &str,
+        publisher_name: &str,
+    ) -> QuarantineResult<TrustedSignerEntry> {
+        let normalized = validate_sha256_hex(thumbprint_sha256)?;
+        let publisher = publisher_name.trim();
+        if publisher.is_empty() {
+            return Err(QuarantineError::InvalidInput(
+                "publisher_name must be non-empty".to_string(),
+            ));
+        }
+        let added_at = Utc::now().to_rfc3339();
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| QuarantineError::LockPoisoned)?;
+        conn.execute(
+            "INSERT INTO trusted_signers (thumbprint_sha256, publisher_name, added_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(thumbprint_sha256) DO UPDATE SET
+                 publisher_name = excluded.publisher_name,
+                 added_at = excluded.added_at",
+            params![normalized, publisher, added_at],
+        )?;
+        Ok(TrustedSignerEntry {
+            thumbprint_sha256: normalized,
+            publisher_name: publisher.to_string(),
+            added_at,
+        })
+    }
+
+    /// Removes a trusted X.509 certificate thumbprint from SQLite.
+    ///
+    /// Complexity: $O(\log N)$ primary-key deletion.
+    pub fn remove_trusted_signer(&self, thumbprint_sha256: &str) -> QuarantineResult<bool> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| QuarantineError::LockPoisoned)?;
+        let normalized = thumbprint_sha256.trim().to_ascii_lowercase();
+        let deleted = conn.execute(
+            "DELETE FROM trusted_signers WHERE thumbprint_sha256 = ?1",
+            params![normalized],
+        )?;
+        Ok(deleted > 0)
+    }
+
+    /// Lists all trusted X.509 publisher certificates ordered newest-first.
+    ///
+    /// Complexity: $O(N \log N)$.
+    pub fn list_trusted_signers(&self) -> QuarantineResult<Vec<TrustedSignerEntry>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| QuarantineError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT thumbprint_sha256, publisher_name, added_at
+             FROM trusted_signers
+             ORDER BY added_at DESC, thumbprint_sha256 ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(TrustedSignerEntry {
+                thumbprint_sha256: row.get(0)?,
+                publisher_name: row.get(1)?,
+                added_at: row.get(2)?,
+            })
+        })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
     /// Persists a structured scan telemetry event into SQLite WAL storage.
     ///
     /// Complexity: $O(\log N)$ insertion time.
@@ -604,6 +696,25 @@ impl HashReputationLookup for QuarantineStore {
     }
 }
 
+impl TrustedSignerLookup for QuarantineStore {
+    fn is_trusted_thumbprint(&self, cert_sha256_hex: &str) -> EngineResult<bool> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| EngineError::ReputationLookup("database lock poisoned".to_string()))?;
+        let key = cert_sha256_hex.trim().to_ascii_lowercase();
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM trusted_signers WHERE thumbprint_sha256 = ?1",
+                params![key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| EngineError::ReputationLookup(err.to_string()))?;
+        Ok(found.is_some())
+    }
+}
+
 fn configure_and_migrate(conn: &Connection) -> QuarantineResult<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "FULL")?;
@@ -641,6 +752,12 @@ fn configure_and_migrate(conn: &Connection) -> QuarantineResult<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_hash_reputation_class
             ON hash_reputation (classification);
+
+        CREATE TABLE IF NOT EXISTS trusted_signers (
+            thumbprint_sha256 TEXT PRIMARY KEY,
+            publisher_name    TEXT NOT NULL,
+            added_at          TEXT NOT NULL
+        );
 
         CREATE TABLE IF NOT EXISTS scan_telemetry (
             id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -715,6 +832,20 @@ pub fn parse_reputation_csv(content: &str) -> QuarantineResult<(Vec<HashImportRo
 /// Complexity: $O(|content|)$ time and space.
 pub fn parse_reputation_json(content: &str) -> QuarantineResult<Vec<HashImportRow>> {
     Ok(serde_json::from_str(content)?)
+}
+
+/// Validates a 64-character lowercase hex `SHA-256` digest or certificate thumbprint.
+///
+/// Complexity: $O(1)$ time and space.
+pub fn validate_sha256_hex(hex_str: &str) -> QuarantineResult<String> {
+    let digest = hex_str.trim().to_ascii_lowercase();
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(QuarantineError::InvalidInput(format!(
+            "SHA-256 digest must be 64 hexadecimal characters (got {} chars)",
+            digest.len()
+        )));
+    }
+    Ok(digest)
 }
 
 /// Validates a 64-character hex digest (`sha256` or `blake3`) and classification (`allow` or `block`).
@@ -862,6 +993,16 @@ mod tests {
             store.import_reputation_batch(&bad_rows),
             Err(QuarantineError::InvalidInput(_))
         ));
+
+        // Trusted signer lifecycle & TrustedSignerLookup integration.
+        let thumb = "d".repeat(64);
+        assert!(!store.is_trusted_thumbprint(&thumb)?);
+        let entry = store.upsert_trusted_signer(&thumb, "Aegis Verified Vendor")?;
+        assert_eq!(entry.thumbprint_sha256, thumb);
+        assert!(store.is_trusted_thumbprint(&thumb.to_ascii_uppercase())?);
+        assert_eq!(store.list_trusted_signers()?.len(), 1);
+        assert!(store.remove_trusted_signer(&thumb)?);
+        assert!(!store.is_trusted_thumbprint(&thumb)?);
         Ok(())
     }
 }

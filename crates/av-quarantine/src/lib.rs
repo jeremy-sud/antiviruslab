@@ -23,6 +23,6 @@ pub use manager::{
 };
 pub use store::{
     HashImportRow, HashImportSummary, HashReputationEntry, QuarantineRecord, QuarantineStatus,
-    QuarantineStore, TelemetryEvent, parse_reputation_csv, parse_reputation_json,
-    validate_reputation_fields,
+    QuarantineStore, TelemetryEvent, TrustedSignerEntry, parse_reputation_csv,
+    parse_reputation_json, validate_reputation_fields, validate_sha256_hex,
 };

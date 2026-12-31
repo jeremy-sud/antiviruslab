@@ -9,9 +9,31 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 ## [Unreleased]
 
 ### Planned
-- Soporte de inspección estructural `Mach-O` (macOS) en `av-core`.
-- Verificación de firmas digitales Authenticode y calibración avanzada de heurística.
-- Objetivos de fuzzing continuo (`cargo-fuzz`) para parsers binarios y archivos comprimidos.
+- Colector eBPF en `av-monitor` para telemetría conductual de procesos (`execve`, `memfd_create`, `ptrace`).
+- Motor de correlación temporal en `av-daemon` y exportación SIEM (ECS / syslog RFC 5424).
+- Subcomandos CLI de consulta forense de telemetría (`av-cli telemetry`).
+
+## [0.3.0] - 2026-12-30
+
+### Added
+- **Inspección estructural `Mach-O` (32/64-bit y Universal Fat) en `av-core::binary`:**
+  - Análisis de segmentos `W+X`, entropía de secciones de código (`> 7.4`), packers (`UPX`/`__UPX`), imports macOS de inyección/depuración (`ptrace`, `task_for_pid`, `mach_vm_write`, `mach_vm_protect`) y detección segura sin falsos positivos frente a bytecode Java (`0xCAFEBABE`).
+- **Firmas digitales PE Authenticode y lista de editores confiables (`av-core::signature`, `av-quarantine`, `av-cli`):**
+  - Parseo zero-trust de `IMAGE_DIRECTORY_ENTRY_SECURITY` (`WIN_CERTIFICATE` + PKCS#7 SignedData + certificados X.509 DER vía `der-parser` y `x509-parser`).
+  - Nueva tabla `trusted_signers` en SQLite WAL (`QuarantineStore` implementa `TrustedSignerLookup`) y subcomandos `av-cli signer trust`, `signer list` y `signer remove`.
+  - Calibración de falsos positivos: atenuación al 50% de pesos puramente heurísticos en ejecutables con firma Authenticode válida de un editor confiable (sin anular jamás blocklist Capa 1 ni coincidencias YARA-X).
+- **Heurística avanzada de ejecutables PE y scripts ofuscados (`av-core::binary` + `av-core::scripts`):**
+  - Detección PE de *timestomping* (`TimeDateStamp`), *overlays* no referenciados de alta entropía (`> 7.4`, excluyendo cola Authenticode válida) y verificación XOR del MSVC *Rich Header*.
+  - Nuevo analizador `inspect_script` para PowerShell, Bash/sh, Python y JS: detecta `-EncodedCommand`, *download-and-execute cradles* (`curl|bash`, `IEX`+`DownloadString`), ofuscación por *backticks*, `eval`/`exec`+Base64 y tokens de alta entropía; decodifica payloads Base64/UTF-16LE acotados para re-escaneo automático con Capa 2 YARA-X.
+- **Extracción de archivos extendida 100% Rust puro (`av-core::archive`):**
+  - Soporte acotado para `XZ`/`TAR.XZ` (`lzma-rust2`), `BZIP2`/`TAR.BZ2` (`bzip2-rs`) y `7z` (`sevenz-rust2`) con límite de memoria de diccionario de `64 MiB`, profundidad máxima `3` y cuotas anti-zip-bomb.
+- **Fuzzing continuo (`fuzz/` + CI):**
+  - 4 targets `cargo-fuzz` en [fuzz/](fuzz/) (`fuzz_binary`, `fuzz_archive`, `fuzz_script`, `fuzz_pipeline`) y suite determinista de fuzzing adversario en `crates/av-core/tests/adversarial_fuzz.rs`.
+- **Pruebas:** suite ampliada a **49 pruebas automatizadas** (unitarias, fuzzing adversario determinista e integración CLI end-to-end).
+
+### Security
+- Límite explícito de `64 MiB` para diccionarios LZMA2/XZ/7z previniendo ataques OOM por cabeceras de compresión manipuladas.
+- Validación estricta de rangos y límites ASN.1/DER en cadenas de certificados PKCS#7 (tope de 16 certificados por firma) sin panics ante blobs truncados o malformados.
 
 ## [0.2.0] - 2026-12-30
 
@@ -65,6 +87,7 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 - Endurecimiento en tiempo de compilación en todo el workspace: `unsafe_code = "forbid"`, `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"` y `clippy::panic = "deny"`.
 - Protección contra DoS por asignación de `virtual_size` manipulado en cabeceras `PE` mediante slicing con aritmética segura (`checked_add`).
 
-[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jeremy-sud/antiviruslab/releases/tag/v0.1.0

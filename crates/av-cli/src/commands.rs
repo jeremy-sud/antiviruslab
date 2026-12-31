@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use av_core::{
     DirectoryScanSummary, RuleUpdateSummary, ScanConfig, ScanEngine, SignedRuleManifest, Verdict,
@@ -10,7 +11,7 @@ use av_core::{
 };
 use av_quarantine::{
     HashImportSummary, HashReputationEntry, QuarantineManager, QuarantineRecord, RestoreResult,
-    parse_reputation_csv, parse_reputation_json, validate_reputation_fields,
+    TrustedSignerEntry, parse_reputation_csv, parse_reputation_json, validate_reputation_fields,
 };
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -63,6 +64,8 @@ pub enum Commands {
     Quarantine(QuarantineArgs),
     /// Manage Layer 1 SQLite WAL hash allowlists and blocklists.
     Hash(HashArgs),
+    /// Manage trusted X.509 publisher certificate thumbprints for Authenticode calibration.
+    Signer(SignerArgs),
     /// Sign, verify, and atomically update Ed25519-authenticated YARA-X rule bundles.
     Rules(RulesArgs),
     /// Inspect engine health, loaded YARA-X rules, and SQLite WAL vault status.
@@ -186,6 +189,34 @@ pub enum HashAction {
         #[arg(long, value_enum, default_value_t = ImportFormat::Auto)]
         format: ImportFormat,
     },
+}
+
+/// Arguments for the `signer` trusted publisher command group.
+#[derive(Debug, Args)]
+pub struct SignerArgs {
+    /// Trusted signer operation to perform.
+    #[command(subcommand)]
+    pub action: SignerAction,
+}
+
+/// Trusted Authenticode X.509 certificate thumbprint subcommands.
+#[derive(Debug, Subcommand)]
+pub enum SignerAction {
+    /// Trust an X.509 certificate `SHA-256` thumbprint for a verified publisher.
+    Trust {
+        /// 64-character hex `SHA-256` thumbprint of the X.509 DER certificate.
+        thumbprint: String,
+        /// Human-readable publisher name.
+        #[arg(long)]
+        publisher: String,
+    },
+    /// Remove a trusted X.509 certificate thumbprint.
+    Remove {
+        /// 64-character hex `SHA-256` thumbprint to remove.
+        thumbprint: String,
+    },
+    /// List all trusted X.509 publisher certificates.
+    List,
 }
 
 /// Arguments for the `rules` Ed25519 signed feed command group.
@@ -321,6 +352,24 @@ pub struct HashListOutput {
     pub entries: Vec<HashReputationEntry>,
 }
 
+/// Structured output returned by `av-cli signer list`.
+#[derive(Debug, Serialize)]
+pub struct SignerListOutput {
+    /// Total trusted signers registered.
+    pub count: usize,
+    /// Trusted X.509 publisher certificate entries.
+    pub entries: Vec<TrustedSignerEntry>,
+}
+
+/// Structured output returned by `av-cli signer remove`.
+#[derive(Debug, Serialize)]
+pub struct SignerRemoveOutput {
+    /// Normalized lowercase thumbprint requested for removal.
+    pub thumbprint_sha256: String,
+    /// `true` if a matching trusted signer was removed.
+    pub removed: bool,
+}
+
 /// Structured output returned by `av-cli rules keygen`.
 #[derive(Debug, Serialize)]
 pub struct RulesKeygenOutput {
@@ -347,6 +396,8 @@ pub struct DiagnoseOutput {
     pub active_quarantine_entries: usize,
     /// Count of Layer 1 reputation entries stored in SQLite.
     pub reputation_entries: usize,
+    /// Count of trusted X.509 publisher certificates stored in SQLite.
+    pub trusted_signers: usize,
     /// Recent telemetry event count sampled from SQLite.
     pub recent_telemetry_count: usize,
 }
@@ -374,7 +425,11 @@ pub fn run_scan(args: &ScanArgs, quarantine_dir: &Path, json: bool) -> CliResult
 
     let mut engine = ScanEngine::new(yara, scan_cfg)?;
     if let Some(ref mgr) = manager {
-        engine = engine.with_reputation(mgr.reputation_store()?);
+        let rep = mgr.reputation_store()?;
+        let rep_for_hashes = Arc::clone(&rep);
+        engine = engine
+            .with_reputation(rep_for_hashes)
+            .with_trusted_signers(rep);
     }
 
     let summary = engine.scan_directory(&args.target)?;
@@ -615,6 +670,70 @@ pub fn run_hash(args: &HashArgs, quarantine_dir: &Path, json: bool) -> CliResult
     Ok(EXIT_CLEAN)
 }
 
+/// Executes trusted X.509 publisher certificate management (`trust`, `remove`, `list`).
+///
+/// Complexity: $O(\log N)$ for `trust`/`remove`; $O(N \log N)$ for `list`.
+pub fn run_signer(args: &SignerArgs, quarantine_dir: &Path, json: bool) -> CliResult<u8> {
+    let manager = QuarantineManager::open(quarantine_dir)?;
+
+    match &args.action {
+        SignerAction::Trust {
+            thumbprint,
+            publisher,
+        } => {
+            let entry = manager
+                .store()
+                .upsert_trusted_signer(thumbprint, publisher)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&entry)?);
+            } else {
+                println!(
+                    "Trusted signer '{}' (sha256={})",
+                    entry.publisher_name, entry.thumbprint_sha256
+                );
+            }
+        }
+        SignerAction::Remove { thumbprint } => {
+            let normalized = thumbprint.trim().to_ascii_lowercase();
+            let removed = manager.store().remove_trusted_signer(&normalized)?;
+            let output = SignerRemoveOutput {
+                thumbprint_sha256: normalized,
+                removed,
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&output)?);
+            } else if output.removed {
+                println!("Removed trusted signer {}", output.thumbprint_sha256);
+            } else {
+                println!(
+                    "Trusted signer {} was not registered",
+                    output.thumbprint_sha256
+                );
+            }
+        }
+        SignerAction::List => {
+            let entries = manager.store().list_trusted_signers()?;
+            let output = SignerListOutput {
+                count: entries.len(),
+                entries,
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&output)?);
+            } else {
+                println!("Trusted X.509 Signers: {} entries", output.count);
+                for entry in &output.entries {
+                    println!(
+                        "  {} | {} | {}",
+                        entry.thumbprint_sha256, entry.publisher_name, entry.added_at
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(EXIT_CLEAN)
+}
+
 /// Executes Ed25519 rule feed signing, verification, and atomic update commands.
 ///
 /// Complexity: $O(1)$ for `keygen`; $O(\sum |file_i|)$ for `sign`, `verify`, and `update`.
@@ -697,6 +816,7 @@ pub fn run_diagnose(args: &DiagnoseArgs, quarantine_dir: &Path, json: bool) -> C
     let journal_mode = manager.store().journal_mode()?;
     let active_entries = manager.list(false)?.len();
     let reputation_entries = manager.store().list_reputation(None)?.len();
+    let trusted_signers = manager.store().list_trusted_signers()?.len();
     let recent_telemetry = manager.recent_telemetry(100)?.len();
 
     let output = DiagnoseOutput {
@@ -707,6 +827,7 @@ pub fn run_diagnose(args: &DiagnoseArgs, quarantine_dir: &Path, json: bool) -> C
         sqlite_journal_mode: journal_mode,
         active_quarantine_entries: active_entries,
         reputation_entries,
+        trusted_signers,
         recent_telemetry_count: recent_telemetry,
     };
 

@@ -7,9 +7,10 @@ members = [
     "crates/av-daemon",
     "crates/av-cli",
 ]
+exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Jeremy Alva <deadmooncr@gmail.com>", "Aegis EDR Contributors"]
@@ -33,14 +34,20 @@ sha2 = "0.10"
 blake3 = "1.8"
 chacha20poly1305 = "0.10"
 ed25519-dalek = { version = "3", features = ["zeroize"] }
+x509-parser = "0.18"
+der-parser = "10"
+base64 = "0.23"
 getrandom = "0.4"
 zeroize = { version = "1.8", features = ["derive"] }
 hex = "0.4"
 
-# Archive extraction (pure Rust deflate to avoid native C library requirements)
+# Archive extraction (pure Rust codecs to avoid native C library requirements)
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tar = "0.4"
 flate2 = "1.1"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "encoder"] }
+bzip2-rs = "0.1"
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["compress", "deflate"] }
 
 # Persistence
 rusqlite = { version = "0.32", features = ["bundled"] }
