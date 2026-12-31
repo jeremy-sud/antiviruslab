@@ -30,19 +30,23 @@ pub enum ProcessBackendKind {
     LinuxEbpf,
     /// Portable unprivileged Linux `/proc` process & socket table telemetry collector.
     LinuxProcfs,
+    /// Windows ETW / process snapshot telemetry collector.
+    WindowsEtw,
 }
 
 /// Requested backend preference when initializing a process telemetry monitor.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProcessMonitorPreference {
-    /// Prefer eBPF when configured and permitted; fall back cleanly to [`ProcessBackendKind::LinuxProcfs`].
+    /// Prefer native platform telemetry (eBPF/procfs on Linux, ETW on Windows).
     #[default]
     Auto,
     /// Require Linux eBPF (fails with [`MonitorError::InsufficientPrivileges`] if unavailable).
     Ebpf,
     /// Always use the unprivileged [`LinuxProcfsProcessMonitor`].
     Procfs,
+    /// Require Windows ETW process telemetry (fails outside Windows).
+    WindowsEtw,
 }
 
 /// Category of behavioral process telemetry event observed by an EDR monitor.
@@ -464,14 +468,26 @@ pub fn select_process_monitor(
                     .to_string(),
             ))
         }
+        ProcessMonitorPreference::WindowsEtw => Ok(Box::new(
+            crate::windows::WindowsEtwProcessMonitor::new(config)?,
+        )),
         ProcessMonitorPreference::Auto => {
-            if let Err(err) = check_ebpf_readiness(&config) {
-                warn!(
-                    reason = %err,
-                    "Linux eBPF telemetry unavailable; falling back to unprivileged LinuxProcfsProcessMonitor"
-                );
+            #[cfg(target_os = "windows")]
+            {
+                return Ok(Box::new(crate::windows::WindowsEtwProcessMonitor::new(
+                    config,
+                )?));
             }
-            Ok(Box::new(LinuxProcfsProcessMonitor::new(config)?))
+            #[cfg(not(target_os = "windows"))]
+            {
+                if let Err(err) = check_ebpf_readiness(&config) {
+                    warn!(
+                        reason = %err,
+                        "Linux eBPF telemetry unavailable; falling back to unprivileged LinuxProcfsProcessMonitor"
+                    );
+                }
+                Ok(Box::new(LinuxProcfsProcessMonitor::new(config)?))
+            }
         }
     }
 }

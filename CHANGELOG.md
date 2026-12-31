@@ -9,8 +9,27 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 ## [Unreleased]
 
 ### Planned
-- Backend Windows `ETW` / `AMSI` en `av-monitor` y abstracción de servicio nativo Windows (SCM).
-- Empaquetado automatizado `.deb`, `.rpm` y binarios multi-plataforma reproducibles en GitHub Releases.
+- Estabilización SemVer `1.0.0` de APIs públicas (`av-core`, `av-quarantine`), esquema JSON versionado (`schema_version`) en `av-cli` y migraciones automáticas de SQLite WAL.
+- Benchmarks reproducibles de rendimiento (MB/s, latencia p99, RSS) y evaluación documentada de falsos positivos sobre corpus de referencia.
+
+## [0.6.0] - 2026-12-31
+
+### Added
+- **Backend Windows `ETW` y `AMSI` (`crates/av-monitor/src/windows.rs` + `av-daemon`):**
+  - Catálogo oficial `ETW_PROVIDER_SPECS` (5 proveedores: `Kernel-Process`, `Kernel-File`, `Threat-Intelligence`, `Kernel-Network` y `Antimalware-Scan-Interface`), contrato oficial `AMSI` (`AmsiScanRequest`, `AmsiResult` con códigos `0`/`1`/`16384`/`32768`, decodificación segura UTF-16LE/UTF-8 acotada a `4 MiB`), normalizador `parse_etw_json_event`, `WindowsEtwFileMonitor` y `WindowsEtwProcessMonitor`.
+  - Puente `DaemonService::inspect_amsi_request` y `DaemonService::amsi_callback` conectando inspección AMSI en memoria directamente al motor de 4 capas (`av-core`), SQLite WAL y alertas SIEM.
+- **Servicio nativo Windows SCM y endurecimiento NTFS ACL (`av-quarantine::acl`, `av-daemon::windows_service`, `deploy/windows/`):**
+  - Módulo `av-quarantine::acl` aplicando DACLs NTFS explícitas (`%SystemRoot%\System32\icacls.exe /inheritance:r`, solo `SYSTEM`, `Administrators` y propietario) equivalentes a `0o600`/`0o700` en Windows y `0o600`/`0o700` estrictos en Unix para `master.key`, `blobs/`, bóveda y paquetes `.aegis`.
+  - Especificación `WindowsServiceSpec` y flags `--install-windows-service` / `--uninstall-windows-service` en `av-daemon`, además de plantillas listas en `deploy/windows/` (`aegis-windows.toml`, `install-service.ps1`, `uninstall-service.ps1` e instalador WiX v4 `aegis-edr.wxs`).
+  - Diagnósticos extendidos en `av-cli diagnose --json` reportando `platform_os`, `platform_arch`, `vault_acl_mode` y `vault_disk_bytes`.
+- **Empaquetado multiplataforma y releases reproducibles (`packaging/linux/` + `.github/workflows/`):**
+  - Builders reproducibles `.deb` (`packaging/linux/build-deb.sh`) y `.rpm` (`packaging/linux/aegis-edr.spec` + `build-rpm.sh`).
+  - Matriz CI en `ubuntu-latest` y `windows-latest` (`.github/workflows/ci.yml`) y workflow de Release (`.github/workflows/release.yml`) generando `.tar.gz` (GNU y `musl` estático), `.deb`, `.rpm`, `.zip` Windows y `.msi` WiX v4 con `SHA256SUMS.txt` unificado y provenance SLSA (`actions/attest-build-provenance@v2`).
+- **Pruebas:** suite ampliada a **70 pruebas automatizadas** validando proveedores ETW, decodificación AMSI UTF-16LE, bloqueo AMSI en memoria, construcción de argumentos NTFS `icacls` / permisos Unix `0o600`/`0o700` y comandos Windows SCM.
+
+### Security
+- Endurecimiento de permisos de bóveda en ambos sistemas operativos (`0o700`/`0o600` en Unix y DACLs NTFS sin herencia en Windows resolviendo `%SystemRoot%\System32\icacls.exe` y `sc.exe` por ruta absoluta sin depender de `PATH`).
+- Trazabilidad criptográfica de artefactos de release mediante `SHA256SUMS.txt` y atestación SLSA Build Provenance.
 
 ## [0.5.0] - 2026-12-31
 
@@ -120,7 +139,8 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 - Endurecimiento en tiempo de compilación en todo el workspace: `unsafe_code = "forbid"`, `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"` y `clippy::panic = "deny"`.
 - Protección contra DoS por asignación de `virtual_size` manipulado en cabeceras `PE` mediante slicing con aritmética segura (`checked_add`).
 
-[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.2.0...v0.3.0

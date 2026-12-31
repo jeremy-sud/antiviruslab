@@ -11,8 +11,12 @@ env:
 
 jobs:
   check-test-lint:
-    name: Format, Clippy, Test & Docs (Linux)
-    runs-on: ubuntu-latest
+    name: Clippy & Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -25,7 +29,8 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Check formatting
+      - name: Check formatting (Linux)
+        if: runner.os == 'Linux'
         run: cargo fmt --all -- --check
 
       - name: Run Clippy (-D warnings)
@@ -34,7 +39,12 @@ jobs:
       - name: Run workspace test suite
         run: cargo test --workspace
 
-      - name: Build API documentation
+      - name: Build API documentation (Linux)
+        if: runner.os == 'Linux'
         env:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --no-deps
+
+      - name: Validate Linux packaging scripts syntax
+        if: runner.os == 'Linux'
+        run: bash -n packaging/linux/build-deb.sh packaging/linux/build-rpm.sh

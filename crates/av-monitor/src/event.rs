@@ -27,11 +27,13 @@ pub enum MonitorBackendKind {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MonitorPreference {
-    /// Prefer Linux `fanotify` when available and permitted; fall back cleanly to [`MonitorBackendKind::Polling`].
+    /// Prefer Linux `fanotify` on Linux or Windows `ETW/AMSI` on Windows; fall back cleanly to [`MonitorBackendKind::Polling`].
     #[default]
     Auto,
     /// Require Linux `fanotify` (fails with [`MonitorError::InsufficientPrivileges`] if unprivileged).
     Fanotify,
+    /// Require Windows `ETW`/`AMSI` backend (fails with [`MonitorError::UnsupportedPlatform`] outside Windows).
+    WindowsEtwAmsi,
     /// Always use the portable unprivileged [`PollingFileMonitor`](crate::PollingFileMonitor).
     Polling,
 }

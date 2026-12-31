@@ -8,9 +8,9 @@ La seguridad del propio motor de análisis es una prioridad fundamental de **Aeg
 
 | Versión | Estado de soporte de seguridad |
 | :--- | :---: |
-| `0.5.x` | ✅ Soportada activamente |
-| `0.4.x` | ⚠️ Mantenimiento crítico (actualizar a `0.5.x`) |
-| `< 0.4.0` | ❌ No soportada |
+| `0.6.x` | ✅ Soportada activamente |
+| `0.5.x` | ⚠️ Mantenimiento crítico (actualizar a `0.6.x`) |
+| `< 0.5.0` | ❌ No soportada |
 
 ---
 
@@ -19,7 +19,8 @@ La seguridad del propio motor de análisis es una prioridad fundamental de **Aeg
 - **Sin código inseguro:** `unsafe_code = "forbid"` en todo el workspace.
 - **Sin panics en rutas de análisis:** prohibidos `unwrap()`, `expect()` y `panic!()` vía lints de Clippy (`-D warnings`).
 - **Protección contra zip bombs y DoS:** límite estricto de profundidad de extracción de archivos (`3` niveles), límites de tamaño por miembro y acumulado, límite de tamaño de archivo y timeout en evaluación de reglas YARA-X.
-- **Aislamiento criptográfico:** cuarentena cifrada con `ChaCha20-Poly1305` (AEAD), nonces CSPRNG de 96 bits, AAD vinculado a UUID + `SHA-256`, clave en `zeroize::Zeroizing` y permisos restringidos `0o600` en sistemas Unix.
+- **Aislamiento criptográfico:** cuarentena cifrada con `ChaCha20-Poly1305` (AEAD), nonces CSPRNG de 96 bits, AAD vinculado a UUID + `SHA-256`, clave en `zeroize::Zeroizing` y permisos restringidos (`0o600`/`0o700` en Unix y DACLs NTFS exclusivas sin herencia vía `%SystemRoot%\System32\icacls.exe` en Windows).
+- **Cadena de suministro y releases verificables:** artefactos oficiales firmados con `SHA256SUMS.txt` y provenance SLSA Build Level 3 (`actions/attest-build-provenance`).
 - **Separación de privilegios preparada:** el motor puro (`av-core`) no requiere privilegios elevados y no ejecuta comandos externos ni evalúa binarios dinámicamente.
 - **Consola web local endurecida (`av-ui`):** escucha exclusivamente en `127.0.0.1` por defecto, exige un token CSPRNG de 256 bits (`X-Aegis-Token`) verificado en tiempo constante contra CSRF/DNS-rebinding, aplica CSP estricta (`script-src 'self'`, `frame-ancestors 'none'`) y limita cabeceras (`16 KiB`) y cuerpos HTTP (`1 MiB`).
 

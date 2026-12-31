@@ -189,13 +189,16 @@ pub fn decode_nonce_hex(nonce_hex: &str) -> QuarantineResult<[u8; NONCE_LEN]> {
     })
 }
 
-/// Writes `bytes` to `path` with strict owner-only (`0o600`) permissions on Unix and calls `sync_all`.
+/// Writes `bytes` to `path` with strict owner-only (`0o600` on Unix, NTFS DACL on Windows)
+/// permissions and calls `sync_all`.
 pub(crate) fn write_restricted_file(path: &Path, bytes: &[u8]) -> QuarantineResult<()> {
     let mut file = create_restricted_file(path)?;
     file.write_all(bytes)
         .map_err(|err| QuarantineError::io_with_path(path, err))?;
     file.sync_all()
         .map_err(|err| QuarantineError::io_with_path(path, err))?;
+    drop(file);
+    crate::acl::enforce_restricted_file_acl(path)?;
     Ok(())
 }
 

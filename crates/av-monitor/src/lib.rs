@@ -10,6 +10,7 @@ pub mod event;
 pub mod fanotify;
 pub mod process;
 pub mod watcher;
+pub mod windows;
 
 use tracing::warn;
 
@@ -26,6 +27,13 @@ pub use process::{
     parse_proc_net_ipv6_endpoint, select_process_monitor,
 };
 pub use watcher::{FileMonitor, PollingFileMonitor};
+pub use windows::{
+    AMSI_RESULT_BLOCKED_BY_ADMIN_CODE, AMSI_RESULT_CLEAN_CODE, AMSI_RESULT_DETECTED_CODE,
+    AMSI_RESULT_NOT_DETECTED_CODE, AmsiBufferEncoding, AmsiCallback, AmsiContentKind, AmsiResult,
+    AmsiScanRequest, ETW_PROVIDER_SPECS, EtwNormalizedEvent, EtwProviderCategory, EtwProviderSpec,
+    MAX_AMSI_BUFFER_BYTES, WindowsEtwFileMonitor, WindowsEtwProcessMonitor,
+    check_windows_etw_readiness, parse_etw_json_event, parse_windows_tasklist_csv,
+};
 
 /// Selects and instantiates the appropriate [`FileMonitor`] according to `preference`.
 ///
@@ -49,7 +57,25 @@ pub fn select_monitor(
             fanotify_mode,
             decider,
         )?)),
+        MonitorPreference::WindowsEtwAmsi => {
+            Ok(Box::new(WindowsEtwFileMonitor::new(config, None)?))
+        }
         MonitorPreference::Auto => {
+            #[cfg(target_os = "windows")]
+            {
+                let _ = (fanotify_mode, decider);
+                match WindowsEtwFileMonitor::new(config.clone(), None) {
+                    Ok(monitor) => return Ok(Box::new(monitor)),
+                    Err(err) => {
+                        warn!(
+                            reason = %err,
+                            "Windows ETW/AMSI monitor unavailable; falling back to PollingFileMonitor"
+                        );
+                        return Ok(Box::new(PollingFileMonitor::new(config)?));
+                    }
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
             match FanotifyFileMonitor::new(config.clone(), fanotify_mode, decider) {
                 Ok(monitor) => Ok(Box::new(monitor)),
                 Err(

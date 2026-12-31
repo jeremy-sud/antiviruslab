@@ -1,0 +1,40 @@
+# Aegis EDR — Configuración de producción para Windows (Service Control Manager)
+# Ruta recomendada: C:\ProgramData\AegisEDR\aegis.toml
+
+rules_dir = "C:\\ProgramData\\AegisEDR\\rules"
+quarantine_dir = "C:\\ProgramData\\AegisEDR\\quarantine"
+
+# Carpetas vigiladas automáticamente en tiempo real
+watch_paths = [
+    "C:\\Users",
+    "C:\\Windows\\Temp",
+]
+
+# Exclusiones obligatorias para evitar bucles de escaneo y reducir consumo de CPU/RAM
+exclude_paths = [
+    "C:\\ProgramData\\AegisEDR\\quarantine",
+    "C:\\ProgramData\\AegisEDR\\rules",
+]
+
+# Backend Windows ETW/AMSI (con fallback automático portable)
+monitor_backend = "windows_etw_amsi"
+fanotify_mode = "observe"
+poll_interval_ms = 2000
+
+# Aislamiento automático cifrado con ChaCha20-Poly1305 y NTFS DACL restringido
+auto_quarantine = true
+
+# Límites conservadores para bajo consumo de RAM y disco
+queue_capacity = 256
+max_file_size = 33554432
+verdict_cache_capacity = 1024
+
+# Telemetría de procesos Windows y correlación conductual EDR
+enable_process_monitor = true
+process_backend = "windows_etw"
+process_poll_interval_ms = 1500
+correlation_window_secs = 300
+
+# Exportación SIEM opcional (ECS 8.11 NDJSON y Prometheus loopback)
+# siem_ecs_log_path = "C:\\ProgramData\\AegisEDR\\logs\\ecs-alerts.ndjson"
+# metrics_bind_addr = "127.0.0.1:9464"

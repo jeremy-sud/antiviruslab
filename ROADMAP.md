@@ -15,8 +15,8 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 | **`v0.3.0`** | **Análisis binario avanzado y heurística calibrada** | ✅ Completado | Soporte `Mach-O` (32/64/Fat), Authenticode X.509 + `trusted_signers`, heurísticas PE/scripts ofuscados, `XZ`/`BZIP2`/`7z` y fuzzing (`cargo-fuzz` + CI). |
 | **`v0.4.0`** | **Telemetría EDR con eBPF y correlación conductual** | ✅ Completado | Colector Linux `/proc` + especificación CO-RE eBPF, motor de correlación temporal (6 reglas), SIEM ECS 8.11/RFC 5424, Prometheus `/metrics` y paquetes forenses AEAD. |
 | **`v0.5.0`** | **Interfaz Local Sencilla y Protección Automática (`av-ui`)** | ✅ Completado | Interfaz web local sencilla y sin tecnicismos (cero Node/Electron), protección automática en tiempo real lista desde el inicio, bajo consumo de RAM (`32 MiB`/caché acotado) y compactación automática de disco. |
-| **`v0.6.0`** | **Soporte multiplataforma Windows y empaquetado** | 🚧 Siguiente | Integración `ETW`/`AMSI`, servicio Windows nativo, instaladores `.deb`/`.rpm`/`.msi`, envoltura de escritorio opcional y binarios reproducibles. |
-| **`v1.0.0`** | **Release estable de producción (LTS)** | 🎯 Objetivo | Auditoría externa de seguridad/fuzzing continuo, estabilidad de API/CLI/esquema SQLite y soporte de largo plazo. |
+| **`v0.6.0`** | **Soporte multiplataforma Windows y empaquetado** | ✅ Completado | Backend Windows `ETW`/`AMSI` + puente en memoria, servicio nativo Windows SCM + ACLs NTFS equivalentes a `0o600`, empaquetado `.deb`/`.rpm`/musl/`.msi` y releases con `SHA256SUMS` + SLSA provenance. |
+| **`v1.0.0`** | **Release estable de producción (LTS)** | 🚧 Siguiente | Auditoría externa de seguridad/fuzzing continuo, estabilidad de API/CLI/esquema SQLite y soporte de largo plazo. |
 
 ---
 
@@ -87,17 +87,17 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 
 ---
 
-### `v0.6.0` — Multiplataforma Windows y distribución empaquetada 🚧
+### `v0.6.0` — Multiplataforma Windows y distribución empaquetada ✅
 
-**Objetivo:** Extender la protección en tiempo real a estaciones y servidores Windows y facilitar la instalación en ambos ecosistemas.
+**Estado:** Completado (`2026-12-31`).
 
-- [ ] **Backend Windows `ETW` y `AMSI` en `av-monitor`:** inspección en memoria de scripts y eventos de creación de procesos/archivos sobre las interfaces definidas en `av-monitor`.
-- [ ] **Servicio nativo de Windows:** integración con Windows Service Control Manager (SCM) y soporte de ACLs NTFS equivalentes a `0o600` para `master.key` y `blobs/`.
-- [ ] **Empaquetado y distribución:** artefactos de release automatizados en GitHub Releases (`.deb`, `.rpm`, binarios estáticos musl para Linux, instalador Windows) firmados con `SHA256SUMS` y provenance SLSA.
+- [x] **Backend Windows `ETW` y `AMSI` en `av-monitor`:** catálogo oficial de proveedores ETW (`ETW_PROVIDER_SPECS`), contrato `AMSI` (`AmsiScanRequest`, `AmsiResult`, decodificación acotada UTF-16LE/UTF-8 hasta `4 MiB`), normalizador JSON ETW (`parse_etw_json_event`), `WindowsEtwFileMonitor`/`WindowsEtwProcessMonitor` y puente `DaemonService::inspect_amsi_request` / `amsi_callback` hacia `av-core`.
+- [x] **Servicio nativo de Windows (SCM) y ACLs NTFS:** especificación `WindowsServiceSpec` y gestión SCM en `av-daemon` (`--install-windows-service` / `--uninstall-windows-service`), plantillas [deploy/windows/](deploy/windows) (`aegis-windows.toml`, `install-service.ps1`, `uninstall-service.ps1`, `aegis-edr.wxs`) y módulo [av-quarantine::acl](crates/av-quarantine/src/acl.rs) aplicando DACLs NTFS exclusivas (`icacls.exe /inheritance:r`) equivalentes a `0o600`/`0o700` sobre `master.key`, `blobs/` y paquetes forenses.
+- [x] **Empaquetado y distribución:** scripts reproducibles `.deb` y `.rpm` en [packaging/linux/](packaging/linux), CI multiplataforma (`ubuntu-latest` + `windows-latest`) y workflow automatizado de GitHub Releases generando `.tar.gz`, `.deb`, `.rpm`, binarios estáticos `musl`, `.zip` y `.msi` (WiX v4) con `SHA256SUMS.txt` y provenance SLSA (`actions/attest-build-provenance`).
 
 ---
 
-### `v1.0.0` — Release estable de producción (LTS) 🎯
+### `v1.0.0` — Release estable de producción (LTS) 🚧
 
 **Objetivo:** Consolidar compatibilidad de largo plazo para despliegues críticos.
 

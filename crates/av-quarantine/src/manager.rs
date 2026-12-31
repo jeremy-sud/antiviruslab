@@ -132,6 +132,8 @@ impl QuarantineManager {
         let blobs_dir = vault_dir.join(BLOBS_SUBDIR);
         fs::create_dir_all(&blobs_dir)
             .map_err(|err| QuarantineError::io_with_path(&blobs_dir, err))?;
+        crate::acl::enforce_restricted_dir_acl(vault_dir)?;
+        crate::acl::enforce_restricted_dir_acl(&blobs_dir)?;
 
         let key_path = vault_dir.join(MASTER_KEY_FILENAME);
         let key = VaultKey::load_or_create(&key_path)?;

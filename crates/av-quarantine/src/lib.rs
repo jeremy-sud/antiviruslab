@@ -8,10 +8,17 @@
 //! - Controlled restoration with SHA-256 verification and overwrite protection, plus
 //!   zero-overwrite secure deletion.
 
+pub mod acl;
 pub mod crypto;
 pub mod error;
 pub mod manager;
 pub mod store;
+
+pub use acl::{
+    VaultAclMode, WINDOWS_ADMINISTRATORS_SID, WINDOWS_SYSTEM_SID, active_vault_acl_mode,
+    build_ntfs_owner_only_icacls_args, enforce_restricted_dir_acl, enforce_restricted_file_acl,
+    resolve_windows_icacls_path, sanitize_windows_principal,
+};
 
 pub use crypto::{
     EncryptedBlob, MASTER_KEY_LEN, NONCE_LEN, VaultKey, build_aad, decode_nonce_hex, decrypt_blob,

@@ -8,7 +8,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use av_daemon::{DaemonConfig, DaemonService};
+use av_daemon::{
+    DaemonConfig, DaemonService, WindowsServiceSpec, install_windows_service,
+    uninstall_windows_service,
+};
 use av_monitor::{FanotifyMode, MonitorPreference};
 use clap::{Parser, ValueEnum};
 use tokio::sync::watch;
@@ -19,6 +22,7 @@ use tracing_subscriber::EnvFilter;
 enum CliMonitorBackend {
     Auto,
     Fanotify,
+    WindowsEtwAmsi,
     Polling,
 }
 
@@ -27,6 +31,7 @@ impl From<CliMonitorBackend> for MonitorPreference {
         match value {
             CliMonitorBackend::Auto => Self::Auto,
             CliMonitorBackend::Fanotify => Self::Fanotify,
+            CliMonitorBackend::WindowsEtwAmsi => Self::WindowsEtwAmsi,
             CliMonitorBackend::Polling => Self::Polling,
         }
     }
@@ -102,6 +107,14 @@ struct DaemonArgs {
     /// Maximum entries held in the in-memory LRU verdict cache.
     #[arg(long)]
     verdict_cache_capacity: Option<usize>,
+
+    /// Register `av-daemon` with the Windows Service Control Manager (Windows only).
+    #[arg(long, default_value_t = false)]
+    install_windows_service: bool,
+
+    /// Unregister `av-daemon` from the Windows Service Control Manager (Windows only).
+    #[arg(long, default_value_t = false)]
+    uninstall_windows_service: bool,
 }
 
 fn resolve_config(args: DaemonArgs) -> Result<DaemonConfig, String> {
@@ -158,6 +171,31 @@ async fn main() -> ExitCode {
         .with_env_filter(filter)
         .with_target(true)
         .init();
+
+    if args.install_windows_service || args.uninstall_windows_service {
+        let mut spec = WindowsServiceSpec::default();
+        if let Ok(exe) = std::env::current_exe() {
+            spec.binary_path = exe;
+        }
+        if let Some(ref cfg_path) = args.config {
+            spec.config_path = cfg_path.clone();
+        }
+        let op_res = if args.install_windows_service {
+            install_windows_service(&spec)
+        } else {
+            uninstall_windows_service(&spec)
+        };
+        return match op_res {
+            Ok(()) => {
+                info!(service = %spec.service_name, "Windows SCM operation completed");
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                error!(error = %err, "Windows SCM operation failed");
+                ExitCode::FAILURE
+            }
+        };
+    }
 
     let config = match resolve_config(args) {
         Ok(cfg) => cfg,

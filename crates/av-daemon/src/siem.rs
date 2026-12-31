@@ -218,6 +218,24 @@ pub struct DaemonMetrics {
 }
 
 impl DaemonMetrics {
+    /// Increments the total and per-verdict atomic scan counters.
+    ///
+    /// Complexity: $O(1)$ lock-free atomic increments.
+    pub fn record_scan(&self, verdict: Verdict) {
+        self.scans_total.fetch_add(1, Ordering::Relaxed);
+        match verdict {
+            Verdict::Clean => {
+                self.scans_clean_total.fetch_add(1, Ordering::Relaxed);
+            }
+            Verdict::Suspicious => {
+                self.scans_suspicious_total.fetch_add(1, Ordering::Relaxed);
+            }
+            Verdict::Malicious => {
+                self.scans_malicious_total.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
     /// Renders all daemon metrics and [`CacheStats`] in Prometheus text exposition format 0.0.4.
     ///
     /// Complexity: $O(1)$ time and space.

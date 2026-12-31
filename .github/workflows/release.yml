@@ -7,19 +7,118 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-and-publish:
-    name: Build Linux Release & Publish
+  build-linux-gnu:
+    name: Build Linux GNU (.tar.gz, .deb, .rpm)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout tag
         uses: actions/checkout@v4
 
-      - name: Install stable Rust toolchain
+      - name: Install Rust & Linux packaging tools
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Install rpmbuild
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends rpm dpkg-dev
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Verify Clippy & tests before release
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+
+      - name: Build release binaries (x86_64-unknown-linux-gnu)
+        run: cargo build --release --locked -p av-cli -p av-daemon -p av-ui
+
+      - name: Package .tar.gz, .deb, and .rpm
+        env:
+          SOURCE_DATE_EPOCH: "1767139200"
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p dist
+          PKG_DIR="aegis-edr-${TAG}-x86_64-unknown-linux-gnu"
+          mkdir -p "${PKG_DIR}"
+          cp target/release/av-cli target/release/av-daemon target/release/av-ui "${PKG_DIR}/"
+          cp -r rules deploy "${PKG_DIR}/"
+          cp LICENSE NOTICE README.md CHANGELOG.md "${PKG_DIR}/"
+          tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+            -czf "dist/${PKG_DIR}.tar.gz" "${PKG_DIR}"
+          bash packaging/linux/build-deb.sh "${TAG}" target/release dist
+          bash packaging/linux/build-rpm.sh "${TAG}" target/release dist
+
+      - name: Upload Linux GNU artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-gnu-artifacts
+          path: dist/*
+
+  build-linux-musl:
+    name: Build Linux Static musl (.tar.gz)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+
+      - name: Install Rust musl target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+
+      - name: Install musl-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build static musl release binaries
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: cargo build --release --locked --target x86_64-unknown-linux-musl -p av-cli -p av-daemon -p av-ui
+
+      - name: Package static musl archive
+        env:
+          SOURCE_DATE_EPOCH: "1767139200"
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mkdir -p dist
+          PKG_DIR="aegis-edr-${TAG}-x86_64-unknown-linux-musl"
+          mkdir -p "${PKG_DIR}"
+          cp target/x86_64-unknown-linux-musl/release/av-cli \
+             target/x86_64-unknown-linux-musl/release/av-daemon \
+             target/x86_64-unknown-linux-musl/release/av-ui "${PKG_DIR}/"
+          cp -r rules deploy "${PKG_DIR}/"
+          cp LICENSE NOTICE README.md CHANGELOG.md "${PKG_DIR}/"
+          tar --sort=name --mtime="@${SOURCE_DATE_EPOCH}" --owner=0 --group=0 --numeric-owner \
+            -czf "dist/${PKG_DIR}.tar.gz" "${PKG_DIR}"
+
+      - name: Upload Linux musl artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-musl-artifacts
+          path: dist/*
+
+  build-windows:
+    name: Build Windows (.zip & .msi)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -27,29 +126,68 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
 
-      - name: Verify tests and Clippy before release
+      - name: Verify Clippy & tests on Windows
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
 
-      - name: Build release binaries
-        run: cargo build --release -p av-cli -p av-daemon -p av-ui
+      - name: Build Windows release binaries
+        run: cargo build --release --locked -p av-cli -p av-daemon -p av-ui
 
-      - name: Package release archive and SHA-256 checksums
+      - name: Package Windows ZIP archive
+        shell: pwsh
         run: |
-          TAG="${GITHUB_REF_NAME}"
-          PKG_DIR="aegis-edr-${TAG}-x86_64-unknown-linux-gnu"
-          mkdir -p "${PKG_DIR}"
-          cp target/release/av-cli target/release/av-daemon target/release/av-ui "${PKG_DIR}/"
-          cp -r rules deploy "${PKG_DIR}/"
-          cp LICENSE NOTICE README.md CHANGELOG.md "${PKG_DIR}/"
-          tar -czf "${PKG_DIR}.tar.gz" "${PKG_DIR}"
-          sha256sum "${PKG_DIR}.tar.gz" > SHA256SUMS.txt
+          $tag = $env:GITHUB_REF_NAME
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $pkgDir = "aegis-edr-$tag-x86_64-pc-windows-msvc"
+          New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
+          Copy-Item target\release\av-cli.exe, target\release\av-daemon.exe, target\release\av-ui.exe $pkgDir\
+          Copy-Item -Recurse rules $pkgDir\rules
+          Copy-Item deploy\windows\aegis-windows.toml, deploy\windows\install-service.ps1, deploy\windows\uninstall-service.ps1 $pkgDir\
+          Copy-Item LICENSE, NOTICE, README.md, CHANGELOG.md $pkgDir\
+          Compress-Archive -Path $pkgDir -DestinationPath "dist\$pkgDir.zip"
+
+      - name: Build Windows MSI installer (WiX v4)
+        shell: pwsh
+        run: |
+          $ver = $env:GITHUB_REF_NAME.TrimStart('v')
+          dotnet tool install --global wix --version 4.0.5
+          wix build deploy\windows\aegis-edr.wxs `
+            -d ProductVersion=$ver `
+            -d BinDir="$(Resolve-Path target\release)" `
+            -d RepoRoot="$(Resolve-Path .)" `
+            -o "dist\aegis-edr-$($env:GITHUB_REF_NAME)-x86_64-windows.msi"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: dist/*
+
+  publish-release:
+    name: Sign SHA256SUMS, SLSA Provenance & Publish
+    needs: [build-linux-gnu, build-linux-musl, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          cd release-files
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Attest SLSA Build Provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "release-files/*"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: |
-            aegis-edr-*-x86_64-unknown-linux-gnu.tar.gz
-            SHA256SUMS.txt
+          files: release-files/*

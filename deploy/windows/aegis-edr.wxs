@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="Aegis EDR Antivirus"
+      Manufacturer="Aegis EDR Contributors"
+      Version="$(var.ProductVersion)"
+      UpgradeCode="D4B81C3E-7A42-4B7A-9F1E-62A1B2C3D4E5"
+      Scope="perMachine">
+    <MajorUpgrade DowngradeErrorMessage="Ya existe una versión más reciente de Aegis EDR instalada." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="AegisEDR" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="CommonAppDataFolder">
+      <Directory Id="DATADIR" Name="AegisEDR">
+        <Directory Id="RULESDIR" Name="rules">
+          <Directory Id="RULESTESTDIR" Name="test" />
+          <Directory Id="RULESSUSPDIR" Name="suspicious" />
+        </Directory>
+        <Directory Id="QUARANTINEDIR" Name="quarantine" />
+      </Directory>
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="Aegis Antivirus" />
+    </StandardDirectory>
+
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="CmpAvCli" Guid="8E5F7B41-3C2A-4D88-9F11-01A2B3C4D5E6">
+        <File Id="AvCliExe" Source="$(var.BinDir)\av-cli.exe" KeyPath="yes" />
+      </Component>
+
+      <Component Id="CmpAvUi" Guid="9A6E8C52-4D3B-4E99-8A22-12B3C4D5E6F7">
+        <File Id="AvUiExe" Source="$(var.BinDir)\av-ui.exe" KeyPath="yes" />
+        <Shortcut
+            Id="AegisUiStartMenuShortcut"
+            Directory="ApplicationProgramsFolder"
+            Name="Aegis Antivirus"
+            Description="Abrir interfaz local sencilla de Aegis Antivirus"
+            Arguments="--rules &quot;[RULESDIR]&quot; --quarantine-dir &quot;[QUARANTINEDIR]&quot;"
+            WorkingDirectory="INSTALLFOLDER"
+            Advertise="no" />
+        <RemoveFolder Id="CleanStartMenuDir" Directory="ApplicationProgramsFolder" On="uninstall" />
+      </Component>
+
+      <Component Id="CmpAvDaemon" Guid="7C4D6A30-2B19-4C77-AE00-23C4D5E6F7A8">
+        <File Id="AvDaemonExe" Source="$(var.BinDir)\av-daemon.exe" KeyPath="yes" />
+        <ServiceInstall
+            Id="AegisServiceInstall"
+            Name="AegisEDR"
+            DisplayName="Aegis EDR Security Service"
+            Description="Aegis EDR open-source real-time antivirus and endpoint security service"
+            Type="ownProcess"
+            Start="auto"
+            ErrorControl="normal"
+            Account="LocalSystem"
+            Arguments="--config &quot;[DATADIR]aegis.toml&quot;" />
+        <ServiceControl
+            Id="AegisServiceControl"
+            Name="AegisEDR"
+            Start="install"
+            Stop="both"
+            Remove="uninstall"
+            Wait="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <ComponentGroup Id="ConfigAndRulesComponents">
+      <Component Id="CmpWindowsToml" Directory="DATADIR" Guid="6B3C5921-1A08-4B66-9D01-34D5E6F7A8B9">
+        <File Id="AegisWindowsToml" Name="aegis.toml" Source="$(var.RepoRoot)\deploy\windows\aegis-windows.toml" KeyPath="yes" />
+      </Component>
+      <Component Id="CmpQuarantineDir" Directory="QUARANTINEDIR" Guid="5A2B4810-09F7-4A55-8C02-45E6F7A8B9CA">
+        <CreateFolder />
+      </Component>
+      <Component Id="CmpEicarRule" Directory="RULESTESTDIR" Guid="491A3709-F8E6-4944-7B03-56F7A8B9CADB">
+        <File Id="EicarYar" Source="$(var.RepoRoot)\rules\test\eicar.yar" KeyPath="yes" />
+      </Component>
+      <Component Id="CmpGenericRule" Directory="RULESSUSPDIR" Guid="380926F8-E7D5-4833-6A04-67A8B9CADBEC">
+        <File Id="GenericYar" Source="$(var.RepoRoot)\rules\suspicious\generic_indicators.yar" KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="Aegis EDR Antivirus" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="ConfigAndRulesComponents" />
+    </Feature>
+  </Package>
+</Wix>

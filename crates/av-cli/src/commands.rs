@@ -480,6 +480,14 @@ pub struct EdrAlertsOutput {
 pub struct DiagnoseOutput {
     /// Crate version string.
     pub version: String,
+    /// Host operating system (`linux`, `windows`, `macos`, ...).
+    pub platform_os: String,
+    /// Host CPU architecture (`x86_64`, `aarch64`, ...).
+    pub platform_arch: String,
+    /// Active vault ACL enforcement mechanism (`unix_posix0600` or `windows_ntfs_owner_only`).
+    pub vault_acl_mode: av_quarantine::VaultAclMode,
+    /// Current on-disk bytes occupied by the quarantine vault.
+    pub vault_disk_bytes: u64,
     /// Path checked for YARA-X rules.
     pub rules_dir: PathBuf,
     /// Number of YARA-X rules compiled cleanly.
@@ -1037,6 +1045,10 @@ pub fn run_diagnose(args: &DiagnoseArgs, quarantine_dir: &Path, json: bool) -> C
 
     let output = DiagnoseOutput {
         version: env!("CARGO_PKG_VERSION").to_string(),
+        platform_os: std::env::consts::OS.to_string(),
+        platform_arch: std::env::consts::ARCH.to_string(),
+        vault_acl_mode: av_quarantine::active_vault_acl_mode(),
+        vault_disk_bytes: manager.vault_disk_usage_bytes(),
         rules_dir: args.rules.clone(),
         rules_loaded: yara.rule_count(),
         vault_dir: manager.vault_dir().to_path_buf(),
@@ -1050,16 +1062,21 @@ pub fn run_diagnose(args: &DiagnoseArgs, quarantine_dir: &Path, json: bool) -> C
     if json {
         println!("{}", serde_json::to_string_pretty(&output)?);
     } else {
-        println!("Aegis EDR Diagnostics (v{})", output.version);
+        println!(
+            "Aegis EDR Diagnostics (v{} — {}/{})",
+            output.version, output.platform_os, output.platform_arch
+        );
         println!(
             "  YARA-X rules : {} loaded from {}",
             output.rules_loaded,
             output.rules_dir.display()
         );
         println!(
-            "  Quarantine   : {} (SQLite mode: {})",
+            "  Quarantine   : {} (SQLite mode: {}, ACL: {:?}, {} bytes)",
             output.vault_dir.display(),
-            output.sqlite_journal_mode
+            output.sqlite_journal_mode,
+            output.vault_acl_mode,
+            output.vault_disk_bytes
         );
         println!(
             "  Catalog      : {} active quarantined entries, {} Layer 1 hashes, {} recent telemetry events",

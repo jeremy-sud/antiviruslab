@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024-orange.svg)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-v0.5.0-brightgreen.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.6.0-brightgreen.svg)](CHANGELOG.md)
 [![CI](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml/badge.svg)](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml)
 
 **Aegis EDR (AntivirusLab)** es un motor Antivirus y EDR **100% libre y de código abierto** bajo licencia **Apache 2.0**, escrito íntegramente en **Rust (Edition 2024)** con enfoque *Zero-Trust Parsing*, seguridad de memoria (`unsafe_code = "forbid"`), alta velocidad paralela y cero dependencias propietarias.
@@ -28,6 +28,7 @@ Diseñado con prioridad en **Linux** y arquitectura modular extensible a **Windo
 - **Paralelismo y ejecución asíncrona:** `rayon` para escaneo recursivo paralelo en CLI y `tokio` para monitoreo continuo y cola de eventos en el daemon (`av-daemon`).
 - **Telemetría EDR, correlación conductual y SIEM:** colector de procesos Linux (`/proc` sin privilegios + catálogo CO-RE eBPF), motor de correlación temporal (servidor web → shell, ejecución *fileless* `memfd:`, `ptrace`, drop+exec en `/tmp` y conexiones C2), exportación **ECS 8.11** / **Syslog RFC 5424**, métricas **Prometheus `/metrics`** y paquetes forenses cifrados con `ChaCha20-Poly1305`.
 - **Interfaz Local Sencilla y Automática (`av-ui`):** aplicación web local 100% Rust puro (cero Node.js/Electron/CDNs), pensada para cualquier usuario sin tecnicismos: muestra el estado activo del antivirus, protege carpetas automáticamente en segundo plano (`av-monitor`), aísla amenazas solas, ofrece análisis rápido en 1 clic y mantiene un consumo muy bajo de RAM (`32 MiB`/caché de `512`) y espacio en disco (compactación SQLite WAL + `VACUUM`). Las opciones técnicas quedan ocultas en un acordeón avanzado.
+- **Multiplataforma Linux y Windows + Distribución Reproducible:** backend Windows `ETW`/`AMSI` (inspección en memoria de scripts UTF-16LE/UTF-8), servicio nativo Windows SCM con ACLs NTFS exclusivas (`icacls /inheritance:r` equivalentes a `0o600`), empaquetado `.deb`/`.rpm`/estático `musl`/`.msi` (WiX v4) y releases firmados con `SHA256SUMS` + SLSA Provenance.
 - **Observabilidad lista para SIEM:** salida `--json` limpia en `stdout` y logs estructurados JSON con `tracing` en `stderr`.
 - **Garantías de robustez:** prohibido `unsafe`, `unwrap()`, `expect()` y `panic!()` en todo el workspace mediante lints de compilación.
 
@@ -258,6 +259,21 @@ Para administrar un servidor Linux remoto sin exponer la consola a la red, utili
 ```bash
 ssh -L 8787:127.0.0.1:8787 usuario@servidor-linux
 ```
+
+### 10. Despliegue en Windows (SCM / MSI) y empaquetado Linux (`.deb` / `.rpm`)
+
+```powershell
+# En Windows (PowerShell como Administrador) — instala servicio SCM y aplica ACLs NTFS estrictas:
+.\deploy\windows\install-service.ps1 -SourceDir .\
+```
+
+```bash
+# En Linux — construir paquete reproducible .deb o .rpm tras `cargo build --release`:
+bash packaging/linux/build-deb.sh 0.6.0 target/release dist
+bash packaging/linux/build-rpm.sh 0.6.0 target/release dist
+```
+
+Los artefactos multiplataforma (`.tar.gz` GNU y `musl` estático, `.deb`, `.rpm`, `.zip` Windows y `.msi` WiX v4) se generan automáticamente en GitHub Releases con `SHA256SUMS.txt` y provenance SLSA.
 
 ---
 
