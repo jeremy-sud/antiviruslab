@@ -759,3 +759,67 @@ fn cli_telemetry_queries_and_encrypted_forensic_bundle_workflow()
     assert_eq!(inspect_json["scan_telemetry"][0]["sha256"], EICAR_SHA256);
     Ok(())
 }
+
+#[test]
+fn cli_v1_json_schema_version_and_sqlite_migration_contract()
+-> Result<(), Box<dyn std::error::Error>> {
+    let work = tempfile::tempdir()?;
+    let vault = work.path().join("vault");
+    let sample = work.path().join("hello.txt");
+    fs::write(&sample, b"Aegis 1.0 LTS clean file")?;
+
+    let diag_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "diagnose",
+            "--rules",
+            &workspace_rules_dir().display().to_string(),
+        ])
+        .output()?;
+    assert_eq!(diag_out.status.code(), Some(0));
+    let diag_json: Value = serde_json::from_slice(&diag_out.stdout)?;
+    assert_eq!(diag_json["schema_version"], 1);
+    assert_eq!(diag_json["sqlite_schema_version"], 2);
+    assert_eq!(diag_json["sqlite_journal_mode"], "wal");
+
+    let scan_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "scan",
+            "--rules",
+            &workspace_rules_dir().display().to_string(),
+            &sample.display().to_string(),
+        ])
+        .output()?;
+    assert_eq!(scan_out.status.code(), Some(0));
+    let scan_json: Value = serde_json::from_slice(&scan_out.stdout)?;
+    assert_eq!(scan_json["schema_version"], 1);
+    assert_eq!(scan_json["summary"]["schema_version"], 1);
+    assert_eq!(scan_json["summary"]["reports"][0]["schema_version"], 1);
+
+    let qlist_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "quarantine",
+            "list",
+        ])
+        .output()?;
+    assert_eq!(qlist_out.status.code(), Some(0));
+    let qlist_json: Value = serde_json::from_slice(&qlist_out.stdout)?;
+    assert_eq!(qlist_json["schema_version"], 1);
+
+    let keygen_out = Command::new(av_cli_bin())
+        .args(["--json", "rules", "keygen"])
+        .output()?;
+    assert_eq!(keygen_out.status.code(), Some(0));
+    let keygen_json: Value = serde_json::from_slice(&keygen_out.stdout)?;
+    assert_eq!(keygen_json["schema_version"], 1);
+
+    Ok(())
+}

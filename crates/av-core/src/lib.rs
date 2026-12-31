@@ -14,6 +14,9 @@
 //!   4. Weighted heuristic scoring producing [`Verdict::Clean`], [`Verdict::Suspicious`],
 //!      or [`Verdict::Malicious`], accelerated by an optional LRU [`VerdictCache`].
 
+/// Semantic Version string of the stabilized `av-core` public API (`1.x` LTS).
+pub const CORE_API_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub mod archive;
 pub mod binary;
 pub mod cache;
@@ -43,8 +46,8 @@ pub use feed::{
 };
 pub use hashing::{FileMetrics, SinglePassAnalyzer, shannon_entropy};
 pub use pipeline::{
-    DirectoryScanSummary, Indicator, IndicatorSource, ScanConfig, ScanEngine, ScanFileError,
-    ScanReport, Verdict,
+    DirectoryScanSummary, Indicator, IndicatorSource, REPORT_SCHEMA_VERSION, ScanConfig,
+    ScanEngine, ScanFileError, ScanReport, Verdict,
 };
 pub use reputation::{HashReputation, HashReputationLookup, InMemoryHashStore, NoopHashStore};
 pub use scripts::{ScriptAnomalyKind, ScriptIndicator, ScriptReport, inspect_script};

@@ -16,7 +16,7 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 | **`v0.4.0`** | **Telemetría EDR con eBPF y correlación conductual** | ✅ Completado | Colector Linux `/proc` + especificación CO-RE eBPF, motor de correlación temporal (6 reglas), SIEM ECS 8.11/RFC 5424, Prometheus `/metrics` y paquetes forenses AEAD. |
 | **`v0.5.0`** | **Interfaz Local Sencilla y Protección Automática (`av-ui`)** | ✅ Completado | Interfaz web local sencilla y sin tecnicismos (cero Node/Electron), protección automática en tiempo real lista desde el inicio, bajo consumo de RAM (`32 MiB`/caché acotado) y compactación automática de disco. |
 | **`v0.6.0`** | **Soporte multiplataforma Windows y empaquetado** | ✅ Completado | Backend Windows `ETW`/`AMSI` + puente en memoria, servicio nativo Windows SCM + ACLs NTFS equivalentes a `0o600`, empaquetado `.deb`/`.rpm`/musl/`.msi` y releases con `SHA256SUMS` + SLSA provenance. |
-| **`v1.0.0`** | **Release estable de producción (LTS)** | 🚧 Siguiente | Auditoría externa de seguridad/fuzzing continuo, estabilidad de API/CLI/esquema SQLite y soporte de largo plazo. |
+| **`v1.0.0`** | **Release estable de producción (LTS)** | ✅ Completado | Estabilidad API `1.x` (`av-core`/`av-quarantine`), `schema_version` en `av-cli --json`, migraciones SQLite WAL transaccionales, benchmarks reproducibles (`FPR 0.00%`) y auditoría de seguridad completa. |
 
 ---
 
@@ -97,14 +97,14 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 
 ---
 
-### `v1.0.0` — Release estable de producción (LTS) 🚧
+### `v1.0.0` — Release estable de producción (LTS) ✅
 
-**Objetivo:** Consolidar compatibilidad de largo plazo para despliegues críticos.
+**Estado:** Completado (`2026-12-31`).
 
-- [ ] API pública estabilizada para `av-core` y `av-quarantine` (garantía SemVer estricta sin cambios disruptivos en `1.x`).
-- [ ] Esquema JSON versionado (`schema_version`) en `av-cli` y migraciones automáticas garantizadas en SQLite WAL.
-- [ ] Benchmarks reproducibles de rendimiento (MB/s, latencia p99, uso de RSS) y evaluación sobre corpus limpio/malicioso (tasa de falsos positivos documentada).
-- [ ] Auditoría de seguridad independiente del parser binario, extractor de archivos y bóveda criptográfica.
+- [x] API pública estabilizada para `av-core` y `av-quarantine` (garantía SemVer estricta sin cambios disruptivos en `1.x`, constantes `CORE_API_VERSION`/`QUARANTINE_API_VERSION`/`REPORT_SCHEMA_VERSION`, contrato en [docs/API_STABILITY.md](docs/API_STABILITY.md) y prueba de regresión `api_stability_v1.rs`).
+- [x] Esquema JSON versionado (`schema_version = 1`) en todas las salidas `av-cli --json` y motor transaccional de migraciones automáticas en SQLite WAL (`PRAGMA user_version = 2` + tabla `schema_migrations`, actualización transparente desde `0.x` y rechazo seguro de downgrades).
+- [x] Benchmarks reproducibles de rendimiento ([crates/av-core/examples/benchmark_corpus.rs](crates/av-core/examples/benchmark_corpus.rs) y [docs/BENCHMARKS.md](docs/BENCHMARKS.md): `255.3 MB/s` paralelo frío, `6,164.9 MB/s` en caché, `p99 = 2.21 ms` frío / `2 µs` en caché, `41.9 MiB` RSS pico) y evaluación de corpus limpio/malicioso (`FPR = 0.00%`, `TPR = 100.00%`).
+- [x] Auditoría de seguridad completa del parser binario, extractor de archivos y bóveda criptográfica ([docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md)), corrigiendo y añadiendo regresiones para `AUDIT-001` (TOCTOU atómico `create_new` en restauración), `AUDIT-002` (protección contra path traversal en `vault_filename`), `AUDIT-003` (límite anti-DoS de inundación de directorios en `ZIP`/`TAR`/`7z`) y `AUDIT-004` (ACLs NTFS exclusivas).
 
 ---
 

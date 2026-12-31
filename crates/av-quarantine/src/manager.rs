@@ -294,7 +294,7 @@ impl QuarantineManager {
             return Err(QuarantineError::DestinationExists(target_path));
         }
 
-        let blob_path = self.blobs_dir.join(&record.vault_filename);
+        let blob_path = safe_blob_path(&self.blobs_dir, &record.vault_filename)?;
         let ciphertext =
             fs::read(&blob_path).map_err(|err| QuarantineError::io_with_path(&blob_path, err))?;
         let nonce = decode_nonce_hex(&record.nonce_hex)?;
@@ -316,12 +316,28 @@ impl QuarantineManager {
             fs::create_dir_all(parent).map_err(|err| QuarantineError::io_with_path(parent, err))?;
         }
 
-        let mut out = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&target_path)
-            .map_err(|err| QuarantineError::io_with_path(&target_path, err))?;
+        // Atomic O_CREAT|O_EXCL (`create_new`) when `force == false` eliminates TOCTOU races
+        // and prevents following an attacker-planted symlink at the restore destination.
+        let mut out = if force {
+            OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&target_path)
+                .map_err(|err| QuarantineError::io_with_path(&target_path, err))?
+        } else {
+            OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&target_path)
+                .map_err(|err| {
+                    if err.kind() == std::io::ErrorKind::AlreadyExists {
+                        QuarantineError::DestinationExists(target_path.clone())
+                    } else {
+                        QuarantineError::io_with_path(&target_path, err)
+                    }
+                })?
+        };
         out.write_all(&plaintext)
             .map_err(|err| QuarantineError::io_with_path(&target_path, err))?;
         out.sync_all()
@@ -362,7 +378,7 @@ impl QuarantineManager {
     /// Complexity: $O(|blob|)$ time and $O(1)$ auxiliary space.
     pub fn secure_delete(&self, id: &str) -> QuarantineResult<()> {
         let record = self.store.get_record(id)?;
-        let blob_path = self.blobs_dir.join(&record.vault_filename);
+        let blob_path = safe_blob_path(&self.blobs_dir, &record.vault_filename)?;
         if blob_path.exists() {
             overwrite_and_unlink(&blob_path)?;
         }
@@ -552,6 +568,21 @@ fn dir_disk_usage_bytes(dir: &Path) -> u64 {
         }
     }
     total
+}
+
+/// Validates that a catalog `vault_filename` refers strictly to a single `.qbin` file
+/// inside `blobs_dir`, defeating SQLite-to-filesystem path traversal attacks (`AUDIT-002`).
+fn safe_blob_path(blobs_dir: &Path, vault_filename: &str) -> QuarantineResult<PathBuf> {
+    if vault_filename.is_empty()
+        || !vault_filename.ends_with(".qbin")
+        || vault_filename.contains(['/', '\\', '\0'])
+        || vault_filename.contains("..")
+    {
+        return Err(QuarantineError::InvalidInput(format!(
+            "refusing unsafe quarantine blob filename '{vault_filename}'"
+        )));
+    }
+    Ok(blobs_dir.join(vault_filename))
 }
 
 /// Overwrites `path` in-place with zero bytes in 64 KiB chunks, calls `sync_all`, and unlinks it.
@@ -788,6 +819,38 @@ mod tests {
         let remaining_q = manager.list(true)?;
         assert_eq!(remaining_q.len(), 1);
         assert_eq!(remaining_q[0].id, active_rec.id);
+        Ok(())
+    }
+
+    #[test]
+    fn audit_rejects_vault_filename_path_traversal_and_toctou_overwrite()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let workdir = tempfile::tempdir()?;
+        let vault_dir = workdir.path().join("vault");
+        let manager = QuarantineManager::open(&vault_dir)?;
+
+        // AUDIT-002: Reject any tampered catalog row trying to escape blobs_dir.
+        assert!(matches!(
+            safe_blob_path(&vault_dir.join(BLOBS_SUBDIR), "../../etc/passwd"),
+            Err(QuarantineError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            safe_blob_path(&vault_dir.join(BLOBS_SUBDIR), "..\\escape.qbin"),
+            Err(QuarantineError::InvalidInput(_))
+        ));
+        assert!(safe_blob_path(&vault_dir.join(BLOBS_SUBDIR), "valid-uuid.qbin").is_ok());
+
+        // AUDIT-001: Atomic create_new prevents overwriting existing destination when force=false.
+        let sample = workdir.path().join("sample.bin");
+        fs::write(&sample, b"quarantined sample bytes")?;
+        let rec = manager.quarantine_file(&sample, None, Some("Audit.Test"))?;
+        let occupied = workdir.path().join("occupied.bin");
+        fs::write(&occupied, b"must remain untouched")?;
+        assert!(matches!(
+            manager.restore(&rec.id, Some(&occupied), false),
+            Err(QuarantineError::DestinationExists(_))
+        ));
+        assert_eq!(fs::read(&occupied)?, b"must remain untouched");
         Ok(())
     }
 }

@@ -77,6 +77,17 @@ pub enum QuarantineError {
     #[error("internal database lock poisoned")]
     LockPoisoned,
 
+    /// SQLite catalog schema version is newer than this binary supports (refuses unsafe downgrade).
+    #[error(
+        "unsupported SQLite catalog schema version {found} (this binary supports up to version {supported})"
+    )]
+    SchemaVersionUnsupported {
+        /// Schema version stored in SQLite `PRAGMA user_version`.
+        found: u32,
+        /// Highest schema version understood by this build.
+        supported: u32,
+    },
+
     /// Error propagated from `av-core` hashing/scanning routines.
     #[error("engine error: {0}")]
     Core(#[from] av_core::EngineError),

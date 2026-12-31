@@ -257,6 +257,7 @@ mod tests {
 
     fn sample_report(target: &str) -> ScanReport {
         ScanReport {
+            schema_version: crate::pipeline::REPORT_SCHEMA_VERSION,
             target: target.to_string(),
             verdict: Verdict::Clean,
             score: 0,

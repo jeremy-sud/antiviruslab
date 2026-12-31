@@ -176,6 +176,12 @@ struct ExtractionState {
 }
 
 impl ExtractionState {
+    /// Upper bound on total archive headers (including empty directories/metadata entries)
+    /// inspected at a single archive level to defeat million-directory header-flood DoS (`AUDIT-003`).
+    fn max_headers_per_level(&self) -> usize {
+        self.limits.max_entries.saturating_mul(8).max(64)
+    }
+
     fn remaining_budget(&self) -> u64 {
         let remaining_total = self.limits.max_total_bytes.saturating_sub(self.total_bytes);
         remaining_total.min(self.limits.max_entry_bytes)
@@ -327,7 +333,15 @@ fn extract_zip(parent_path: &str, data: &[u8], depth: usize, state: &mut Extract
     };
 
     let count = archive.len();
+    let max_headers = state.max_headers_per_level();
     for idx in 0..count {
+        if idx >= max_headers {
+            state.result.limit_triggered = true;
+            state.result.warnings.push(format!(
+                "zip '{parent_path}' exceeded max header inspection limit ({max_headers})"
+            ));
+            break;
+        }
         if state.result.entries.len() >= state.limits.max_entries {
             state.result.limit_triggered = true;
             state.result.warnings.push(format!(
@@ -398,7 +412,17 @@ fn extract_sevenz(parent_path: &str, data: &[u8], depth: usize, state: &mut Extr
     };
 
     let mut extracted_batch: Vec<(String, Vec<u8>)> = Vec::new();
+    let max_headers = state.max_headers_per_level();
+    let mut headers_seen = 0usize;
     let res = reader.for_each_entries_with_decision(|entry, entry_reader| {
+        headers_seen = headers_seen.saturating_add(1);
+        if headers_seen > max_headers {
+            state.result.limit_triggered = true;
+            state.result.warnings.push(format!(
+                "7z '{parent_path}' exceeded max header inspection limit ({max_headers})"
+            ));
+            return Ok(EntryDecision::Stop);
+        }
         if entry.is_directory() {
             return Ok(EntryDecision::Continue);
         }
@@ -466,7 +490,15 @@ fn extract_tar(parent_path: &str, data: &[u8], depth: usize, state: &mut Extract
         }
     };
 
+    let max_headers = state.max_headers_per_level();
     for (idx, entry_res) in entries.enumerate() {
+        if idx >= max_headers {
+            state.result.limit_triggered = true;
+            state.result.warnings.push(format!(
+                "tar '{parent_path}' exceeded max header inspection limit ({max_headers})"
+            ));
+            break;
+        }
         if state.result.entries.len() >= state.limits.max_entries {
             state.result.limit_triggered = true;
             state.result.warnings.push(format!(
@@ -628,6 +660,34 @@ mod tests {
             assert!(res.entries.is_empty());
             assert!(!res.warnings.is_empty());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn audit_halts_empty_directory_header_flood_zip_dos() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut cursor = Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            for i in 0..80 {
+                writer.add_directory(format!("dir_{i:03}/"), opts)?;
+            }
+            writer.finish()?;
+        }
+        let limits = ArchiveLimits {
+            max_depth: 3,
+            max_entry_bytes: 1024,
+            max_total_bytes: 4096,
+            max_entries: 4, // max_headers_per_level = max(4*8, 64) = 64 < 80 directories
+        };
+        let res = extract_recursive("dir_flood.zip", &cursor.into_inner(), &limits)?;
+        assert!(res.limit_triggered);
+        assert!(
+            res.warnings
+                .iter()
+                .any(|w| w.contains("max header inspection limit"))
+        );
         Ok(())
     }
 }

@@ -9,8 +9,27 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 ## [Unreleased]
 
 ### Planned
-- Estabilización SemVer `1.0.0` de APIs públicas (`av-core`, `av-quarantine`), esquema JSON versionado (`schema_version`) en `av-cli` y migraciones automáticas de SQLite WAL.
-- Benchmarks reproducibles de rendimiento (MB/s, latencia p99, RSS) y evaluación documentada de falsos positivos sobre corpus de referencia.
+- Evolución compatible `1.x` (nuevas reglas comunitarias YARA-X, integraciones SIEM adicionales y optimizaciones continuas de detección).
+
+## [1.0.0] - 2026-12-31
+
+### Added
+- **Estabilidad de API `1.x` LTS (`av-core` y `av-quarantine`):**
+  - Constantes públicas `CORE_API_VERSION`, `REPORT_SCHEMA_VERSION` (`1`), `QUARANTINE_API_VERSION` y `CURRENT_SQLITE_SCHEMA_VERSION` (`2`).
+  - Campo `schema_version` en `ScanReport` y `DirectoryScanSummary` con `#[serde(default)]` preservando deserialización retrocompatible de reportes `0.x`.
+  - Contrato documentado en [docs/API_STABILITY.md](docs/API_STABILITY.md) y prueba de estabilidad continua en `crates/av-core/tests/api_stability_v1.rs`.
+- **Esquema JSON versionado en `av-cli` y migraciones automáticas SQLite WAL:**
+  - Todas las salidas `av-cli --json` emiten `"schema_version": 1`; `av-cli diagnose --json` incorpora además `sqlite_schema_version`.
+  - Motor transaccional de migraciones SQLite WAL (`PRAGMA user_version` + tabla de auditoría `schema_migrations`, actualización transparente desde `v0.1.0`–`v0.6.0` preservando todos los datos y rechazo seguro `SchemaVersionUnsupported` ante bases futuras).
+- **Benchmarks reproducibles y evaluación de corpus (`docs/BENCHMARKS.md`):**
+  - Harness reproducible `crates/av-core/examples/benchmark_corpus.rs` midiendo throughput (`255.3 MB/s` paralelo frío, `6,164.9 MB/s` en caché), latencia (`p99 = 2.21 ms` frío / `2 µs` en caché), RSS (`41.9 MiB` pico) y evaluación de corpus (`FPR = 0.00%`, `TPR = 100.00%`).
+- **Auditoría de seguridad pre-LTS (`docs/SECURITY_AUDIT.md`):**
+  - Informe técnico completo de invariantes y hallazgos remediados (`AUDIT-001`..`AUDIT-004`) con **75 pruebas automatizadas** aprobadas.
+
+### Security
+- **`AUDIT-001` (TOCTOU en restauración):** `QuarantineManager::restore(..., force = false)` utiliza ahora apertura atómica `OpenOptions::create_new(true)` (`O_CREAT | O_EXCL` / `CREATE_NEW`), eliminando carreras de sobreescritura y seguimiento de symlinks.
+- **`AUDIT-002` (Path traversal en catálogo SQLite):** validación estricta `safe_blob_path` en `restore` y `secure_delete`, rechazando cualquier `vault_filename` fuera de `blobs/*.qbin`.
+- **`AUDIT-003` (DoS por inundación de directorios en archivos):** tope `max_headers_per_level` en extractores `ZIP`, `TAR` y `7z` para detener contenedores con miles de directorios vacíos.
 
 ## [0.6.0] - 2026-12-31
 
@@ -139,7 +158,8 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 - Endurecimiento en tiempo de compilación en todo el workspace: `unsafe_code = "forbid"`, `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"` y `clippy::panic = "deny"`.
 - Protección contra DoS por asignación de `virtual_size` manipulado en cabeceras `PE` mediante slicing con aritmética segura (`checked_add`).
 
-[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.6.0...v1.0.0
 [0.6.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.3.0...v0.4.0

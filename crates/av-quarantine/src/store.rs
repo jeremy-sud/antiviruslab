@@ -18,6 +18,20 @@ use tracing::debug;
 
 use crate::error::{QuarantineError, QuarantineResult};
 
+/// Current SQLite WAL catalog schema version managed by automatic migrations (`1.0.0` LTS).
+pub const CURRENT_SQLITE_SCHEMA_VERSION: u32 = 2;
+
+/// Audit record describing a SQLite schema migration applied to `catalog.db`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SchemaMigrationRecord {
+    /// Monotonically increasing integer schema version (`1`, `2`, ...).
+    pub version: u32,
+    /// Human-readable migration name (e.g., `001_initial_tables`).
+    pub name: String,
+    /// RFC 3339 UTC timestamp when the migration was committed.
+    pub applied_at: String,
+}
+
 /// Lifecycle state of an isolated quarantine record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -211,8 +225,8 @@ impl QuarantineStore {
             std::fs::create_dir_all(parent)
                 .map_err(|err| QuarantineError::io_with_path(parent, err))?;
         }
-        let conn = Connection::open(db_path)?;
-        configure_and_migrate(&conn)?;
+        let mut conn = Connection::open(db_path)?;
+        configure_and_migrate(&mut conn)?;
         debug!(db = %db_path.display(), "opened SQLite WAL quarantine store");
         Ok(Self {
             conn: Mutex::new(conn),
@@ -795,6 +809,46 @@ impl QuarantineStore {
         Ok(mode)
     }
 
+    /// Returns the active SQLite schema version recorded in `PRAGMA user_version`.
+    ///
+    /// Complexity: $O(1)$ time and space.
+    pub fn schema_version(&self) -> QuarantineResult<u32> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| QuarantineError::LockPoisoned)?;
+        let raw: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        Ok(u32::try_from(raw).unwrap_or(0))
+    }
+
+    /// Returns the ordered audit log of schema migrations applied to this catalog database.
+    ///
+    /// Complexity: $O(M)$ where $M$ is the number of applied migrations.
+    pub fn applied_migrations(&self) -> QuarantineResult<Vec<SchemaMigrationRecord>> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| QuarantineError::LockPoisoned)?;
+        let mut stmt = conn.prepare(
+            "SELECT version, name, applied_at
+             FROM schema_migrations
+             ORDER BY version ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let ver_raw: i64 = row.get(0)?;
+            Ok(SchemaMigrationRecord {
+                version: u32::try_from(ver_raw).unwrap_or(0),
+                name: row.get(1)?,
+                applied_at: row.get(2)?,
+            })
+        })?;
+        let mut migrations = Vec::new();
+        for row in rows {
+            migrations.push(row?);
+        }
+        Ok(migrations)
+    }
+
     /// Prunes excess historical telemetry/alerts (and optionally archived quarantine rows),
     /// then checkpoints the WAL log and runs `VACUUM` to reclaim disk space.
     ///
@@ -913,85 +967,137 @@ impl TrustedSignerLookup for QuarantineStore {
     }
 }
 
-fn configure_and_migrate(conn: &Connection) -> QuarantineResult<()> {
+const MIGRATION_V1_SQL: &str = "
+    CREATE TABLE IF NOT EXISTS quarantine_entries (
+        id              TEXT PRIMARY KEY,
+        original_path   TEXT NOT NULL,
+        vault_filename  TEXT NOT NULL,
+        sha256          TEXT NOT NULL,
+        blake3          TEXT NOT NULL,
+        file_size       INTEGER NOT NULL,
+        verdict         TEXT NOT NULL,
+        threat_name     TEXT NOT NULL,
+        score           INTEGER NOT NULL,
+        nonce_hex       TEXT NOT NULL,
+        status          TEXT NOT NULL,
+        quarantined_at  TEXT NOT NULL,
+        restored_at     TEXT,
+        restored_path   TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_quarantine_status
+        ON quarantine_entries (status);
+    CREATE INDEX IF NOT EXISTS idx_quarantine_sha256
+        ON quarantine_entries (sha256);
+
+    CREATE TABLE IF NOT EXISTS hash_reputation (
+        hash_hex        TEXT PRIMARY KEY,
+        algorithm       TEXT NOT NULL,
+        classification  TEXT NOT NULL,
+        label           TEXT NOT NULL,
+        updated_at      TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_hash_reputation_class
+        ON hash_reputation (classification);
+
+    CREATE TABLE IF NOT EXISTS trusted_signers (
+        thumbprint_sha256 TEXT PRIMARY KEY,
+        publisher_name    TEXT NOT NULL,
+        added_at          TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS scan_telemetry (
+        id              INTEGER PRIMARY KEY AUTOINCREMENT,
+        target          TEXT NOT NULL,
+        sha256          TEXT NOT NULL,
+        verdict         TEXT NOT NULL,
+        score           INTEGER NOT NULL,
+        threat_name     TEXT NOT NULL,
+        indicators_json TEXT NOT NULL,
+        recorded_at     TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_telemetry_sha256
+        ON scan_telemetry (sha256);
+
+    CREATE TABLE IF NOT EXISTS edr_alerts (
+        id              TEXT PRIMARY KEY,
+        rule_id         TEXT NOT NULL,
+        title           TEXT NOT NULL,
+        severity        TEXT NOT NULL,
+        score           INTEGER NOT NULL,
+        pid             INTEGER NOT NULL,
+        ppid            INTEGER,
+        comm            TEXT NOT NULL,
+        parent_comm     TEXT,
+        exe_path        TEXT,
+        cmdline_json    TEXT NOT NULL,
+        remote_addr     TEXT,
+        remote_port     INTEGER,
+        related_file    TEXT,
+        observed_at     TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_edr_alerts_severity
+        ON edr_alerts (severity);
+    CREATE INDEX IF NOT EXISTS idx_edr_alerts_rule
+        ON edr_alerts (rule_id);
+";
+
+const MIGRATION_V2_SQL: &str = "
+    CREATE INDEX IF NOT EXISTS idx_quarantine_status_date
+        ON quarantine_entries (status, quarantined_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_telemetry_verdict_id
+        ON scan_telemetry (verdict, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_edr_alerts_severity_obs
+        ON edr_alerts (severity, observed_at DESC);
+";
+
+const MIGRATIONS: &[(u32, &str, &str)] = &[
+    (1, "001_initial_tables", MIGRATION_V1_SQL),
+    (2, "002_v1_lts_composite_indices", MIGRATION_V2_SQL),
+];
+
+fn configure_and_migrate(conn: &mut Connection) -> QuarantineResult<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "busy_timeout", 5000i64)?;
 
+    let current_raw: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    let current = u32::try_from(current_raw).unwrap_or(0);
+    if current > CURRENT_SQLITE_SCHEMA_VERSION {
+        return Err(QuarantineError::SchemaVersionUnsupported {
+            found: current,
+            supported: CURRENT_SQLITE_SCHEMA_VERSION,
+        });
+    }
+
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS quarantine_entries (
-            id              TEXT PRIMARY KEY,
-            original_path   TEXT NOT NULL,
-            vault_filename  TEXT NOT NULL,
-            sha256          TEXT NOT NULL,
-            blake3          TEXT NOT NULL,
-            file_size       INTEGER NOT NULL,
-            verdict         TEXT NOT NULL,
-            threat_name     TEXT NOT NULL,
-            score           INTEGER NOT NULL,
-            nonce_hex       TEXT NOT NULL,
-            status          TEXT NOT NULL,
-            quarantined_at  TEXT NOT NULL,
-            restored_at     TEXT,
-            restored_path   TEXT
-        );
-        CREATE INDEX IF NOT EXISTS idx_quarantine_status
-            ON quarantine_entries (status);
-        CREATE INDEX IF NOT EXISTS idx_quarantine_sha256
-            ON quarantine_entries (sha256);
-
-        CREATE TABLE IF NOT EXISTS hash_reputation (
-            hash_hex        TEXT PRIMARY KEY,
-            algorithm       TEXT NOT NULL,
-            classification  TEXT NOT NULL,
-            label           TEXT NOT NULL,
-            updated_at      TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_hash_reputation_class
-            ON hash_reputation (classification);
-
-        CREATE TABLE IF NOT EXISTS trusted_signers (
-            thumbprint_sha256 TEXT PRIMARY KEY,
-            publisher_name    TEXT NOT NULL,
-            added_at          TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS scan_telemetry (
-            id              INTEGER PRIMARY KEY AUTOINCREMENT,
-            target          TEXT NOT NULL,
-            sha256          TEXT NOT NULL,
-            verdict         TEXT NOT NULL,
-            score           INTEGER NOT NULL,
-            threat_name     TEXT NOT NULL,
-            indicators_json TEXT NOT NULL,
-            recorded_at     TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_telemetry_sha256
-            ON scan_telemetry (sha256);
-
-        CREATE TABLE IF NOT EXISTS edr_alerts (
-            id              TEXT PRIMARY KEY,
-            rule_id         TEXT NOT NULL,
-            title           TEXT NOT NULL,
-            severity        TEXT NOT NULL,
-            score           INTEGER NOT NULL,
-            pid             INTEGER NOT NULL,
-            ppid            INTEGER,
-            comm            TEXT NOT NULL,
-            parent_comm     TEXT,
-            exe_path        TEXT,
-            cmdline_json    TEXT NOT NULL,
-            remote_addr     TEXT,
-            remote_port     INTEGER,
-            related_file    TEXT,
-            observed_at     TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS idx_edr_alerts_severity
-            ON edr_alerts (severity);
-        CREATE INDEX IF NOT EXISTS idx_edr_alerts_rule
-            ON edr_alerts (rule_id);",
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version     INTEGER PRIMARY KEY,
+            name        TEXT NOT NULL,
+            applied_at  TEXT NOT NULL
+        );",
     )?;
+
+    for &(version, name, sql) in MIGRATIONS {
+        if current >= version {
+            continue;
+        }
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute_batch(sql)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO schema_migrations (version, name, applied_at)
+             VALUES (?1, ?2, ?3)",
+            params![i64::from(version), name, Utc::now().to_rfc3339()],
+        )?;
+        tx.pragma_update(None, "user_version", i64::from(version))?;
+        tx.commit()?;
+        debug!(
+            version,
+            migration = name,
+            "applied SQLite WAL schema migration"
+        );
+    }
+
     Ok(())
 }
 
@@ -1223,6 +1329,60 @@ mod tests {
         assert_eq!(store.list_trusted_signers()?.len(), 1);
         assert!(store.remove_trusted_signer(&thumb)?);
         assert!(!store.is_trusted_thumbprint(&thumb)?);
+        Ok(())
+    }
+
+    #[test]
+    fn automatic_sqlite_migrations_upgrade_legacy_db_and_reject_future_schema()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let legacy_path = dir.path().join("legacy_catalog.db");
+
+        // Simulate a v0.x database (user_version = 0) with an existing hash_reputation row.
+        {
+            let raw_conn = Connection::open(&legacy_path)?;
+            raw_conn.execute_batch(
+                "CREATE TABLE hash_reputation (
+                    hash_hex        TEXT PRIMARY KEY,
+                    algorithm       TEXT NOT NULL,
+                    classification  TEXT NOT NULL,
+                    label           TEXT NOT NULL,
+                    updated_at      TEXT NOT NULL
+                );",
+            )?;
+            let legacy_hash = "e".repeat(64);
+            raw_conn.execute(
+                "INSERT INTO hash_reputation (hash_hex, algorithm, classification, label, updated_at)
+                 VALUES (?1, 'sha256', 'block', 'LegacyThreat', '2026-01-01T00:00:00Z')",
+                params![legacy_hash],
+            )?;
+        }
+
+        // Opening via QuarantineStore automatically upgrades v0 -> v2 preserving legacy data.
+        let store = QuarantineStore::open(&legacy_path)?;
+        assert_eq!(store.schema_version()?, CURRENT_SQLITE_SCHEMA_VERSION);
+        let applied = store.applied_migrations()?;
+        assert_eq!(applied.len(), 2);
+        assert_eq!(applied[0].name, "001_initial_tables");
+        assert_eq!(applied[1].name, "002_v1_lts_composite_indices");
+
+        let preserved = store.list_reputation(Some("block"))?;
+        assert_eq!(preserved.len(), 1);
+        assert_eq!(preserved[0].label, "LegacyThreat");
+        drop(store);
+
+        // Simulate a future schema (user_version = 99) -> must fail cleanly without corruption.
+        {
+            let raw_conn = Connection::open(&legacy_path)?;
+            raw_conn.pragma_update(None, "user_version", 99i64)?;
+        }
+        assert!(matches!(
+            QuarantineStore::open(&legacy_path),
+            Err(QuarantineError::SchemaVersionUnsupported {
+                found: 99,
+                supported: CURRENT_SQLITE_SCHEMA_VERSION,
+            })
+        ));
         Ok(())
     }
 }

@@ -8,6 +8,9 @@
 //! - Controlled restoration with SHA-256 verification and overwrite protection, plus
 //!   zero-overwrite secure deletion.
 
+/// Semantic Version string of the stabilized `av-quarantine` public API (`1.x` LTS).
+pub const QUARANTINE_API_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 pub mod acl;
 pub mod crypto;
 pub mod error;
@@ -31,7 +34,8 @@ pub use manager::{
     StorageCompactionSummary,
 };
 pub use store::{
-    EdrAlertRecord, HashImportRow, HashImportSummary, HashReputationEntry, QuarantineRecord,
-    QuarantineStatus, QuarantineStore, TelemetryEvent, TrustedSignerEntry, parse_reputation_csv,
+    CURRENT_SQLITE_SCHEMA_VERSION, EdrAlertRecord, HashImportRow, HashImportSummary,
+    HashReputationEntry, QuarantineRecord, QuarantineStatus, QuarantineStore,
+    SchemaMigrationRecord, TelemetryEvent, TrustedSignerEntry, parse_reputation_csv,
     parse_reputation_json, validate_reputation_fields, validate_sha256_hex,
 };

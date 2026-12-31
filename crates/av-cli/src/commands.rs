@@ -366,9 +366,30 @@ pub struct QuarantinedActionSummary {
     pub sha256: String,
 }
 
+/// Stable JSON schema version emitted by all `av-cli --json` outputs across `1.x` LTS.
+pub const CLI_JSON_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Serialize)]
+struct VersionedJson<'a, T: Serialize> {
+    schema_version: u32,
+    #[serde(flatten)]
+    payload: &'a T,
+}
+
+fn print_versioned_json<T: Serialize>(value: &T) -> CliResult<()> {
+    let wrapped = VersionedJson {
+        schema_version: CLI_JSON_SCHEMA_VERSION,
+        payload: value,
+    };
+    println!("{}", serde_json::to_string_pretty(&wrapped)?);
+    Ok(())
+}
+
 /// Structured output returned by `av-cli scan`.
 #[derive(Debug, Serialize)]
 pub struct ScanCommandOutput {
+    /// Stable CLI JSON schema version (`1` for `1.x` LTS).
+    pub schema_version: u32,
     /// RFC 3339 UTC timestamp when the scan finished.
     pub scanned_at: String,
     /// Number of YARA-X rules active during the scan.
@@ -382,6 +403,8 @@ pub struct ScanCommandOutput {
 /// Structured output returned by `av-cli quarantine list`.
 #[derive(Debug, Serialize)]
 pub struct QuarantineListOutput {
+    /// Stable CLI JSON schema version (`1` for `1.x` LTS).
+    pub schema_version: u32,
     /// Vault directory inspected.
     pub vault_dir: PathBuf,
     /// Total entries returned.
@@ -393,6 +416,8 @@ pub struct QuarantineListOutput {
 /// Structured output returned by `av-cli quarantine delete`.
 #[derive(Debug, Serialize)]
 pub struct QuarantineDeleteOutput {
+    /// Stable CLI JSON schema version (`1` for `1.x` LTS).
+    pub schema_version: u32,
     /// Deleted quarantine entry UUID.
     pub id: String,
     /// Resulting status string (`deleted`).
@@ -402,6 +427,8 @@ pub struct QuarantineDeleteOutput {
 /// Structured output returned by `av-cli hash allow` / `block`.
 #[derive(Debug, Serialize)]
 pub struct HashUpsertOutput {
+    /// Stable CLI JSON schema version (`1` for `1.x` LTS).
+    pub schema_version: u32,
     /// Normalized lowercase 64-character hex digest.
     pub hash_hex: String,
     /// Normalized digest algorithm (`sha256` or `blake3`).
@@ -415,6 +442,8 @@ pub struct HashUpsertOutput {
 /// Structured output returned by `av-cli hash remove`.
 #[derive(Debug, Serialize)]
 pub struct HashRemoveOutput {
+    /// Stable CLI JSON schema version (`1` for `1.x` LTS).
+    pub schema_version: u32,
     /// Normalized lowercase digest requested for removal.
     pub hash_hex: String,
     /// `true` if a row existed and was removed.
@@ -424,6 +453,8 @@ pub struct HashRemoveOutput {
 /// Structured output returned by `av-cli hash list`.
 #[derive(Debug, Serialize)]
 pub struct HashListOutput {
+    /// Stable CLI JSON schema version (`1` for `1.x` LTS).
+    pub schema_version: u32,
     /// Total matching entries returned.
     pub count: usize,
     /// Layer 1 hash reputation entries.
@@ -433,6 +464,8 @@ pub struct HashListOutput {
 /// Structured output returned by `av-cli signer list`.
 #[derive(Debug, Serialize)]
 pub struct SignerListOutput {
+    /// Stable CLI JSON schema version (`1` for `1.x` LTS).
+    pub schema_version: u32,
     /// Total trusted signers registered.
     pub count: usize,
     /// Trusted X.509 publisher certificate entries.
@@ -442,6 +475,8 @@ pub struct SignerListOutput {
 /// Structured output returned by `av-cli signer remove`.
 #[derive(Debug, Serialize)]
 pub struct SignerRemoveOutput {
+    /// Stable CLI JSON schema version (`1` for `1.x` LTS).
+    pub schema_version: u32,
     /// Normalized lowercase thumbprint requested for removal.
     pub thumbprint_sha256: String,
     /// `true` if a matching trusted signer was removed.
@@ -451,6 +486,8 @@ pub struct SignerRemoveOutput {
 /// Structured output returned by `av-cli rules keygen`.
 #[derive(Debug, Serialize)]
 pub struct RulesKeygenOutput {
+    /// Stable CLI JSON schema version (`1` for `1.x` LTS).
+    pub schema_version: u32,
     /// Hex-encoded 32-byte Ed25519 public verifying key (safe to distribute).
     pub public_key_hex: String,
     /// Hex-encoded 32-byte Ed25519 private signing seed (keep offline and restricted).
@@ -460,6 +497,8 @@ pub struct RulesKeygenOutput {
 /// Structured output returned by `av-cli telemetry tail` / `query`.
 #[derive(Debug, Serialize)]
 pub struct TelemetryListOutput {
+    /// Stable CLI JSON schema version (`1` for `1.x` LTS).
+    pub schema_version: u32,
     /// Total matching scan telemetry records returned.
     pub count: usize,
     /// Scan telemetry events ordered newest-first.
@@ -469,6 +508,8 @@ pub struct TelemetryListOutput {
 /// Structured output returned by `av-cli telemetry alerts`.
 #[derive(Debug, Serialize)]
 pub struct EdrAlertsOutput {
+    /// Stable CLI JSON schema version (`1` for `1.x` LTS).
+    pub schema_version: u32,
     /// Total matching behavioral EDR alerts returned.
     pub count: usize,
     /// Behavioral EDR correlation alerts ordered newest-first.
@@ -478,6 +519,8 @@ pub struct EdrAlertsOutput {
 /// Structured output returned by `av-cli diagnose`.
 #[derive(Debug, Serialize)]
 pub struct DiagnoseOutput {
+    /// Stable CLI JSON schema version (`1` for `1.x` LTS).
+    pub schema_version: u32,
     /// Crate version string.
     pub version: String,
     /// Host operating system (`linux`, `windows`, `macos`, ...).
@@ -488,6 +531,8 @@ pub struct DiagnoseOutput {
     pub vault_acl_mode: av_quarantine::VaultAclMode,
     /// Current on-disk bytes occupied by the quarantine vault.
     pub vault_disk_bytes: u64,
+    /// Active SQLite catalog migration schema version (`PRAGMA user_version`).
+    pub sqlite_schema_version: u32,
     /// Path checked for YARA-X rules.
     pub rules_dir: PathBuf,
     /// Number of YARA-X rules compiled cleanly.
@@ -576,6 +621,7 @@ pub fn run_scan(args: &ScanArgs, quarantine_dir: &Path, json: bool) -> CliResult
     );
 
     let output = ScanCommandOutput {
+        schema_version: CLI_JSON_SCHEMA_VERSION,
         scanned_at: Utc::now().to_rfc3339(),
         rules_loaded,
         summary,
@@ -601,6 +647,7 @@ pub fn run_quarantine(args: &QuarantineArgs, quarantine_dir: &Path, json: bool) 
         QuarantineAction::List { all } => {
             let entries = manager.list(*all)?;
             let output = QuarantineListOutput {
+                schema_version: CLI_JSON_SCHEMA_VERSION,
                 vault_dir: manager.vault_dir().to_path_buf(),
                 count: entries.len(),
                 entries,
@@ -618,7 +665,7 @@ pub fn run_quarantine(args: &QuarantineArgs, quarantine_dir: &Path, json: bool) 
         } => {
             let result: RestoreResult = manager.restore(id, destination.as_deref(), *force)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&result)?);
+                print_versioned_json(&result)?;
             } else {
                 println!(
                     "Restored quarantine entry {} -> {} (sha256: {})",
@@ -631,6 +678,7 @@ pub fn run_quarantine(args: &QuarantineArgs, quarantine_dir: &Path, json: bool) 
         QuarantineAction::Delete { id } => {
             manager.secure_delete(id)?;
             let output = QuarantineDeleteOutput {
+                schema_version: CLI_JSON_SCHEMA_VERSION,
                 id: id.clone(),
                 status: "deleted".to_string(),
             };
@@ -660,6 +708,7 @@ pub fn run_hash(args: &HashArgs, quarantine_dir: &Path, json: bool) -> CliResult
             let (digest, algo, class) = validate_reputation_fields(hash, algorithm, "allow")?;
             manager.store().upsert_allowlist(&digest, &algo, reason)?;
             let output = HashUpsertOutput {
+                schema_version: CLI_JSON_SCHEMA_VERSION,
                 hash_hex: digest,
                 algorithm: algo,
                 classification: class,
@@ -682,6 +731,7 @@ pub fn run_hash(args: &HashArgs, quarantine_dir: &Path, json: bool) -> CliResult
             let (digest, algo, class) = validate_reputation_fields(hash, algorithm, "block")?;
             manager.store().upsert_blocklist(&digest, &algo, threat)?;
             let output = HashUpsertOutput {
+                schema_version: CLI_JSON_SCHEMA_VERSION,
                 hash_hex: digest,
                 algorithm: algo,
                 classification: class,
@@ -700,6 +750,7 @@ pub fn run_hash(args: &HashArgs, quarantine_dir: &Path, json: bool) -> CliResult
             let normalized = hash.trim().to_ascii_lowercase();
             let removed = manager.store().remove_reputation(&normalized)?;
             let output = HashRemoveOutput {
+                schema_version: CLI_JSON_SCHEMA_VERSION,
                 hash_hex: normalized,
                 removed,
             };
@@ -717,6 +768,7 @@ pub fn run_hash(args: &HashArgs, quarantine_dir: &Path, json: bool) -> CliResult
         HashAction::List { classification } => {
             let entries = manager.store().list_reputation(classification.as_deref())?;
             let output = HashListOutput {
+                schema_version: CLI_JSON_SCHEMA_VERSION,
                 count: entries.len(),
                 entries,
             };
@@ -761,7 +813,7 @@ pub fn run_hash(args: &HashArgs, quarantine_dir: &Path, json: bool) -> CliResult
             let mut summary: HashImportSummary = manager.store().import_reputation_batch(&rows)?;
             summary.skipped = skipped;
             if json {
-                println!("{}", serde_json::to_string_pretty(&summary)?);
+                print_versioned_json(&summary)?;
             } else {
                 println!(
                     "Imported {} Layer 1 hash reputation entries (skipped {} blank/header/comment lines)",
@@ -789,7 +841,7 @@ pub fn run_signer(args: &SignerArgs, quarantine_dir: &Path, json: bool) -> CliRe
                 .store()
                 .upsert_trusted_signer(thumbprint, publisher)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&entry)?);
+                print_versioned_json(&entry)?;
             } else {
                 println!(
                     "Trusted signer '{}' (sha256={})",
@@ -801,6 +853,7 @@ pub fn run_signer(args: &SignerArgs, quarantine_dir: &Path, json: bool) -> CliRe
             let normalized = thumbprint.trim().to_ascii_lowercase();
             let removed = manager.store().remove_trusted_signer(&normalized)?;
             let output = SignerRemoveOutput {
+                schema_version: CLI_JSON_SCHEMA_VERSION,
                 thumbprint_sha256: normalized,
                 removed,
             };
@@ -818,6 +871,7 @@ pub fn run_signer(args: &SignerArgs, quarantine_dir: &Path, json: bool) -> CliRe
         SignerAction::List => {
             let entries = manager.store().list_trusted_signers()?;
             let output = SignerListOutput {
+                schema_version: CLI_JSON_SCHEMA_VERSION,
                 count: entries.len(),
                 entries,
             };
@@ -846,6 +900,7 @@ pub fn run_rules(args: &RulesArgs, json: bool) -> CliResult<u8> {
         RulesAction::Keygen => {
             let pair = generate_feed_keypair()?;
             let output = RulesKeygenOutput {
+                schema_version: CLI_JSON_SCHEMA_VERSION,
                 public_key_hex: pair.public_key_hex,
                 secret_key_hex: pair.secret_key_hex.to_string(),
             };
@@ -895,7 +950,7 @@ pub fn run_rules(args: &RulesArgs, json: bool) -> CliResult<u8> {
             let summary: RuleUpdateSummary =
                 apply_verified_rules_update(bundle, rules, public_key)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&summary)?);
+                print_versioned_json(&summary)?;
             } else {
                 println!(
                     "Atomically updated rules in '{}' to feed_version={} ({} files, {} compiled rules)",
@@ -937,6 +992,7 @@ pub fn run_telemetry(args: &TelemetryArgs, quarantine_dir: &Path, json: bool) ->
         } => {
             let alerts = manager.query_edr_alerts(*limit, severity.as_deref(), rule.as_deref())?;
             let output = EdrAlertsOutput {
+                schema_version: CLI_JSON_SCHEMA_VERSION,
                 count: alerts.len(),
                 alerts,
             };
@@ -965,6 +1021,7 @@ pub fn run_telemetry(args: &TelemetryArgs, quarantine_dir: &Path, json: bool) ->
 
 fn emit_telemetry_output(events: Vec<TelemetryEvent>, json: bool) -> CliResult<()> {
     let output = TelemetryListOutput {
+        schema_version: CLI_JSON_SCHEMA_VERSION,
         count: events.len(),
         events,
     };
@@ -997,7 +1054,7 @@ pub fn run_forensic(args: &ForensicArgs, quarantine_dir: &Path, json: bool) -> C
         ForensicAction::Export { output, limit } => {
             let summary: ForensicExportSummary = manager.export_forensic_bundle(output, *limit)?;
             if json {
-                println!("{}", serde_json::to_string_pretty(&summary)?);
+                print_versioned_json(&summary)?;
             } else {
                 println!(
                     "Exported encrypted forensic bundle -> {} ({} bytes, sha256={}, {} quarantine, {} telemetry, {} EDR alerts)",
@@ -1038,17 +1095,20 @@ pub fn run_diagnose(args: &DiagnoseArgs, quarantine_dir: &Path, json: bool) -> C
     let yara = load_yara_rules(&args.rules)?;
     let manager = QuarantineManager::open(quarantine_dir)?;
     let journal_mode = manager.store().journal_mode()?;
+    let sqlite_schema_version = manager.store().schema_version()?;
     let active_entries = manager.list(false)?.len();
     let reputation_entries = manager.store().list_reputation(None)?.len();
     let trusted_signers = manager.store().list_trusted_signers()?.len();
     let recent_telemetry = manager.recent_telemetry(100)?.len();
 
     let output = DiagnoseOutput {
+        schema_version: CLI_JSON_SCHEMA_VERSION,
         version: env!("CARGO_PKG_VERSION").to_string(),
         platform_os: std::env::consts::OS.to_string(),
         platform_arch: std::env::consts::ARCH.to_string(),
         vault_acl_mode: av_quarantine::active_vault_acl_mode(),
         vault_disk_bytes: manager.vault_disk_usage_bytes(),
+        sqlite_schema_version,
         rules_dir: args.rules.clone(),
         rules_loaded: yara.rule_count(),
         vault_dir: manager.vault_dir().to_path_buf(),

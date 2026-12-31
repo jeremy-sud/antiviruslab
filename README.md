@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024-orange.svg)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-v0.6.0-brightgreen.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.0.0%20LTS-brightgreen.svg)](CHANGELOG.md)
 [![CI](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml/badge.svg)](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml)
 
 **Aegis EDR (AntivirusLab)** es un motor Antivirus y EDR **100% libre y de código abierto** bajo licencia **Apache 2.0**, escrito íntegramente en **Rust (Edition 2024)** con enfoque *Zero-Trust Parsing*, seguridad de memoria (`unsafe_code = "forbid"`), alta velocidad paralela y cero dependencias propietarias.
@@ -301,9 +301,12 @@ rule Example_Suspicious_Pattern
 
 ## Documentación adicional
 
-- [**ROADMAP.md**](ROADMAP.md) — Hoja de ruta técnica por versiones (`v0.1.0` → `v1.0.0`).
+- [**ROADMAP.md**](ROADMAP.md) — Hoja de ruta técnica por versiones (`v0.1.0` → `v1.0.0` LTS).
 - [**CHANGELOG.md**](CHANGELOG.md) — Historial de cambios en formato *Keep a Changelog*.
 - [**docs/ARCHITECTURE.md**](docs/ARCHITECTURE.md) — Arquitectura interna, modelo de scoring, esquema SQLite y criptografía AEAD.
+- [**docs/API_STABILITY.md**](docs/API_STABILITY.md) — Garantías SemVer `1.x`, esquema JSON `schema_version = 1` y migraciones SQLite WAL.
+- [**docs/BENCHMARKS.md**](docs/BENCHMARKS.md) — Benchmarks reproducibles (MB/s, p99, RSS) y evaluación de tasa de falsos positivos (`0.00%`).
+- [**docs/SECURITY_AUDIT.md**](docs/SECURITY_AUDIT.md) — Informe de auditoría de seguridad pre-LTS y remediaciones verificadas.
 - [**docs/VERSIONING.md**](docs/VERSIONING.md) — Política de Semantic Versioning 2.0.0, Conventional Commits y flujo de releases.
 - [**SECURITY.md**](SECURITY.md) — Política de seguridad, modelo de amenazas y reporte responsable de vulnerabilidades.
 - [**CONTRIBUTING.md**](CONTRIBUTING.md) — Guía para contribuir con código y reglas YARA-X.

@@ -31,6 +31,13 @@ use crate::scripts::inspect_script;
 use crate::signature::{NoopTrustedSigners, TrustedSignerLookup};
 use crate::yara::{YaraEngine, YaraMatch};
 
+/// Stable JSON schema version for [`ScanReport`] and [`DirectoryScanSummary`].
+pub const REPORT_SCHEMA_VERSION: u32 = 1;
+
+const fn default_report_schema_version() -> u32 {
+    REPORT_SCHEMA_VERSION
+}
+
 /// Default maximum single file size loaded for deep analysis (100 MiB).
 pub const DEFAULT_MAX_FILE_SIZE: u64 = 100 * 1024 * 1024;
 
@@ -149,6 +156,9 @@ impl ScanConfig {
 /// Complete layered analysis report for a single scanned file or memory buffer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScanReport {
+    /// JSON schema version (`1` for all `1.x` LTS releases).
+    #[serde(default = "default_report_schema_version")]
+    pub schema_version: u32,
     /// Target identifier (filesystem path or virtual label).
     pub target: String,
     /// Final Layer 4 verdict.
@@ -197,6 +207,9 @@ pub struct ScanFileError {
 /// Aggregated result of scanning an entire directory tree in parallel using `rayon`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DirectoryScanSummary {
+    /// JSON schema version (`1` for all `1.x` LTS releases).
+    #[serde(default = "default_report_schema_version")]
+    pub schema_version: u32,
     /// Root path that was scanned.
     pub root: PathBuf,
     /// Total files successfully scanned.
@@ -314,6 +327,7 @@ impl ScanEngine {
         if let HashReputation::Allowlisted { reason } = reputation {
             debug!(target = %target, sha256 = %metrics.sha256, ?reason, "Layer 1 allowlist hit");
             return Ok(ScanReport {
+                schema_version: REPORT_SCHEMA_VERSION,
                 target: target.to_string(),
                 verdict: Verdict::Clean,
                 score: 0,
@@ -416,6 +430,7 @@ impl ScanEngine {
         };
 
         Ok(ScanReport {
+            schema_version: REPORT_SCHEMA_VERSION,
             target: target.to_string(),
             verdict,
             score,
@@ -555,6 +570,7 @@ impl ScanEngine {
         errors.sort_by(|a, b| a.path.cmp(&b.path));
 
         Ok(DirectoryScanSummary {
+            schema_version: REPORT_SCHEMA_VERSION,
             root: path.to_path_buf(),
             files_scanned: reports.len(),
             clean_count,

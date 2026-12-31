@@ -139,7 +139,8 @@ quarantine/
 - `trusted_signers`: huellas `SHA-256` de certificados X.509 de editores confiables para calibración Authenticode.
 - `scan_telemetry`: bitácora persistente de veredictos, puntajes e indicadores serializados en JSON.
 - `edr_alerts`: bitácora persistente de alertas conductuales EDR (`rule_id`, severidad, árbol `pid`/`ppid`/`comm`, `cmdline`, red y archivo correlacionado).
-- **Paquetes forenses cifrados (`AEGISFR1`):** `export_forensic_bundle` serializa cuarentena, telemetría, alertas EDR y editores confiables en un sobre `AEGISFR1 || nonce(12B) || ciphertext+tag` bajo `ChaCha20-Poly1305` (`0o600`).
+- `schema_migrations` + `PRAGMA user_version`: motor transaccional de migraciones automáticas (`CURRENT_SQLITE_SCHEMA_VERSION = 2`) con índices compuestos de producción y rechazo de downgrades inseguros (`SchemaVersionUnsupported`).
+- **Paquetes forenses cifrados (`AEGISFR1`):** `export_forensic_bundle` serializa cuarentena, telemetría, alertas EDR y editores confiables en un sobre `AEGISFR1 || nonce(12B) || ciphertext+tag` bajo `ChaCha20-Poly1305` (`0o600` / NTFS DACL exclusivo).
 
 ---
 
