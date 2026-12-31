@@ -1,11 +1,19 @@
 //! Command definitions and execution handlers for `av-cli`.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use av_core::{DirectoryScanSummary, ScanConfig, ScanEngine, Verdict, YaraEngine};
-use av_quarantine::{QuarantineManager, QuarantineRecord, RestoreResult};
+use av_core::{
+    DirectoryScanSummary, RuleUpdateSummary, ScanConfig, ScanEngine, SignedRuleManifest, Verdict,
+    YaraEngine, apply_verified_rules_update, generate_feed_keypair, sign_rules_bundle,
+    verify_rules_bundle,
+};
+use av_quarantine::{
+    HashImportSummary, HashReputationEntry, QuarantineManager, QuarantineRecord, RestoreResult,
+    parse_reputation_csv, parse_reputation_json, validate_reputation_fields,
+};
 use chrono::Utc;
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 use tracing::{info, warn};
 
@@ -25,7 +33,7 @@ pub const EXIT_THREAT_FOUND: u8 = 2;
 #[command(
     name = "av-cli",
     version,
-    about = "Aegis EDR on-demand scanner, encrypted quarantine manager, and diagnostics"
+    about = "Aegis EDR on-demand scanner, encrypted quarantine manager, reputation & rule feed CLI"
 )]
 pub struct Cli {
     /// Emit machine-readable JSON output on stdout.
@@ -53,6 +61,10 @@ pub enum Commands {
     Scan(ScanArgs),
     /// Manage isolated threats stored inside the encrypted quarantine vault.
     Quarantine(QuarantineArgs),
+    /// Manage Layer 1 SQLite WAL hash allowlists and blocklists.
+    Hash(HashArgs),
+    /// Sign, verify, and atomically update Ed25519-authenticated YARA-X rule bundles.
+    Rules(RulesArgs),
     /// Inspect engine health, loaded YARA-X rules, and SQLite WAL vault status.
     Diagnose(DiagnoseArgs),
 }
@@ -111,6 +123,119 @@ pub enum QuarantineAction {
     },
 }
 
+/// Bulk hash import file format selector.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum ImportFormat {
+    /// Infer format from file extension (`.json` vs `.csv`).
+    Auto,
+    /// Comma-separated rows (`hash_hex,algorithm,classification,label`).
+    Csv,
+    /// JSON array of objects (`{hash_hex, algorithm, classification, label}`).
+    Json,
+}
+
+/// Arguments for the `hash` Layer 1 reputation command group.
+#[derive(Debug, Args)]
+pub struct HashArgs {
+    /// Hash reputation operation to perform.
+    #[command(subcommand)]
+    pub action: HashAction,
+}
+
+/// Layer 1 hash allowlist/blocklist subcommands.
+#[derive(Debug, Subcommand)]
+pub enum HashAction {
+    /// Add or update a trusted hash digest on the Layer 1 allowlist.
+    Allow {
+        /// 64-character hex `SHA-256` or `BLAKE3` digest.
+        hash: String,
+        /// Digest algorithm (`sha256` or `blake3`).
+        #[arg(long, default_value = "sha256")]
+        algorithm: String,
+        /// Human-readable reason for trusting this artifact.
+        #[arg(long, default_value = "manual allowlist")]
+        reason: String,
+    },
+    /// Add or update a malicious hash digest on the Layer 1 blocklist.
+    Block {
+        /// 64-character hex `SHA-256` or `BLAKE3` digest.
+        hash: String,
+        /// Digest algorithm (`sha256` or `blake3`).
+        #[arg(long, default_value = "sha256")]
+        algorithm: String,
+        /// Threat label associated with this digest.
+        #[arg(long, default_value = "Manual.Blocklist")]
+        threat: String,
+    },
+    /// Remove a hash digest from Layer 1 allowlist/blocklist storage.
+    Remove {
+        /// 64-character hex digest to remove.
+        hash: String,
+    },
+    /// List Layer 1 hash reputation entries.
+    List {
+        /// Optional classification filter (`allow` or `block`).
+        #[arg(long)]
+        classification: Option<String>,
+    },
+    /// Bulk-import hash reputation entries from a CSV or JSON file atomically.
+    Import {
+        /// Path to the CSV or JSON file to import.
+        file: PathBuf,
+        /// File format (`auto`, `csv`, or `json`).
+        #[arg(long, value_enum, default_value_t = ImportFormat::Auto)]
+        format: ImportFormat,
+    },
+}
+
+/// Arguments for the `rules` Ed25519 signed feed command group.
+#[derive(Debug, Args)]
+pub struct RulesArgs {
+    /// Rule feed operation to execute.
+    #[command(subcommand)]
+    pub action: RulesAction,
+}
+
+/// Signed YARA-X rule feed subcommands.
+#[derive(Debug, Subcommand)]
+pub enum RulesAction {
+    /// Generate a fresh Ed25519 keypair for signing rule feed bundles.
+    Keygen,
+    /// Pre-compile and sign all `.yar`/`.yara` files inside a bundle directory into `manifest.json`.
+    Sign {
+        /// Directory containing `.yar`/`.yara` files to sign.
+        #[arg(long)]
+        bundle: PathBuf,
+        /// Feed release version identifier (e.g., `2026.12.30-1`).
+        #[arg(long)]
+        feed_version: String,
+        /// Hex-encoded 32-byte Ed25519 private signing seed.
+        #[arg(long, env = "AEGIS_FEED_SECRET_KEY")]
+        secret_key: String,
+    },
+    /// Verify a signed rule bundle's Ed25519 signature and SHA-256 digests without modifying live rules.
+    Verify {
+        /// Directory containing `manifest.json` and `.yar`/`.yara` files.
+        #[arg(long)]
+        bundle: PathBuf,
+        /// Hex-encoded 32-byte Ed25519 trusted public key.
+        #[arg(long, env = "AEGIS_FEED_PUBLIC_KEY")]
+        public_key: String,
+    },
+    /// Verify, pre-compile in staging, and atomically apply a signed rule bundle with rollback.
+    Update {
+        /// Directory containing `manifest.json` and `.yar`/`.yara` files.
+        #[arg(long)]
+        bundle: PathBuf,
+        /// Hex-encoded 32-byte Ed25519 trusted public key.
+        #[arg(long, env = "AEGIS_FEED_PUBLIC_KEY")]
+        public_key: String,
+        /// Live rules directory to update atomically.
+        #[arg(long, env = "AEGIS_RULES_DIR", default_value = "rules")]
+        rules: PathBuf,
+    },
+}
+
 /// Arguments for the `diagnose` subcommand.
 #[derive(Debug, Args)]
 pub struct DiagnoseArgs {
@@ -165,6 +290,46 @@ pub struct QuarantineDeleteOutput {
     pub status: String,
 }
 
+/// Structured output returned by `av-cli hash allow` / `block`.
+#[derive(Debug, Serialize)]
+pub struct HashUpsertOutput {
+    /// Normalized lowercase 64-character hex digest.
+    pub hash_hex: String,
+    /// Normalized digest algorithm (`sha256` or `blake3`).
+    pub algorithm: String,
+    /// Classification (`allow` or `block`).
+    pub classification: String,
+    /// Label or reason stored alongside the digest.
+    pub label: String,
+}
+
+/// Structured output returned by `av-cli hash remove`.
+#[derive(Debug, Serialize)]
+pub struct HashRemoveOutput {
+    /// Normalized lowercase digest requested for removal.
+    pub hash_hex: String,
+    /// `true` if a row existed and was removed.
+    pub removed: bool,
+}
+
+/// Structured output returned by `av-cli hash list`.
+#[derive(Debug, Serialize)]
+pub struct HashListOutput {
+    /// Total matching entries returned.
+    pub count: usize,
+    /// Layer 1 hash reputation entries.
+    pub entries: Vec<HashReputationEntry>,
+}
+
+/// Structured output returned by `av-cli rules keygen`.
+#[derive(Debug, Serialize)]
+pub struct RulesKeygenOutput {
+    /// Hex-encoded 32-byte Ed25519 public verifying key (safe to distribute).
+    pub public_key_hex: String,
+    /// Hex-encoded 32-byte Ed25519 private signing seed (keep offline and restricted).
+    pub secret_key_hex: String,
+}
+
 /// Structured output returned by `av-cli diagnose`.
 #[derive(Debug, Serialize)]
 pub struct DiagnoseOutput {
@@ -172,7 +337,7 @@ pub struct DiagnoseOutput {
     pub version: String,
     /// Path checked for YARA-X rules.
     pub rules_dir: PathBuf,
-    /// Whether the rules directory exists and compiled cleanly.
+    /// Number of YARA-X rules compiled cleanly.
     pub rules_loaded: usize,
     /// Path of the quarantine vault.
     pub vault_dir: PathBuf,
@@ -180,6 +345,8 @@ pub struct DiagnoseOutput {
     pub sqlite_journal_mode: String,
     /// Count of currently isolated quarantine samples.
     pub active_quarantine_entries: usize,
+    /// Count of Layer 1 reputation entries stored in SQLite.
+    pub reputation_entries: usize,
     /// Recent telemetry event count sampled from SQLite.
     pub recent_telemetry_count: usize,
 }
@@ -199,7 +366,6 @@ pub fn run_scan(args: &ScanArgs, quarantine_dir: &Path, json: bool) -> CliResult
         ..ScanConfig::default()
     };
 
-    // Open quarantine vault when needed for isolation or when it already exists for Layer 1 hashes.
     let manager = if args.quarantine || quarantine_dir.join("catalog.db").exists() {
         Some(QuarantineManager::open(quarantine_dir)?)
     } else {
@@ -320,6 +486,208 @@ pub fn run_quarantine(args: &QuarantineArgs, quarantine_dir: &Path, json: bool) 
     Ok(EXIT_CLEAN)
 }
 
+/// Executes Layer 1 hash reputation management (`allow`, `block`, `remove`, `list`, `import`).
+///
+/// Complexity: $O(\log N)$ for single upsert/remove; $O(M \log(N + M))$ for bulk imports.
+pub fn run_hash(args: &HashArgs, quarantine_dir: &Path, json: bool) -> CliResult<u8> {
+    let manager = QuarantineManager::open(quarantine_dir)?;
+
+    match &args.action {
+        HashAction::Allow {
+            hash,
+            algorithm,
+            reason,
+        } => {
+            let (digest, algo, class) = validate_reputation_fields(hash, algorithm, "allow")?;
+            manager.store().upsert_allowlist(&digest, &algo, reason)?;
+            let output = HashUpsertOutput {
+                hash_hex: digest,
+                algorithm: algo,
+                classification: class,
+                label: reason.clone(),
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&output)?);
+            } else {
+                println!(
+                    "Allowlisted {} ({}) — {}",
+                    output.hash_hex, output.algorithm, output.label
+                );
+            }
+        }
+        HashAction::Block {
+            hash,
+            algorithm,
+            threat,
+        } => {
+            let (digest, algo, class) = validate_reputation_fields(hash, algorithm, "block")?;
+            manager.store().upsert_blocklist(&digest, &algo, threat)?;
+            let output = HashUpsertOutput {
+                hash_hex: digest,
+                algorithm: algo,
+                classification: class,
+                label: threat.clone(),
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&output)?);
+            } else {
+                println!(
+                    "Blocklisted {} ({}) — {}",
+                    output.hash_hex, output.algorithm, output.label
+                );
+            }
+        }
+        HashAction::Remove { hash } => {
+            let normalized = hash.trim().to_ascii_lowercase();
+            let removed = manager.store().remove_reputation(&normalized)?;
+            let output = HashRemoveOutput {
+                hash_hex: normalized,
+                removed,
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&output)?);
+            } else if output.removed {
+                println!("Removed hash {} from Layer 1 reputation", output.hash_hex);
+            } else {
+                println!(
+                    "Hash {} was not present in Layer 1 reputation",
+                    output.hash_hex
+                );
+            }
+        }
+        HashAction::List { classification } => {
+            let entries = manager.store().list_reputation(classification.as_deref())?;
+            let output = HashListOutput {
+                count: entries.len(),
+                entries,
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&output)?);
+            } else {
+                println!("Layer 1 Hash Reputation: {} entries", output.count);
+                for entry in &output.entries {
+                    println!(
+                        "  {:5} | {:6} | {} | {} | {}",
+                        entry.classification,
+                        entry.algorithm,
+                        entry.hash_hex,
+                        entry.label,
+                        entry.updated_at
+                    );
+                }
+            }
+        }
+        HashAction::Import { file, format } => {
+            let content = fs::read_to_string(file)?;
+            let resolved_format = match format {
+                ImportFormat::Auto => {
+                    if file
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+                    {
+                        ImportFormat::Json
+                    } else {
+                        ImportFormat::Csv
+                    }
+                }
+                other => *other,
+            };
+
+            let (rows, skipped) = match resolved_format {
+                ImportFormat::Json => (parse_reputation_json(&content)?, 0),
+                ImportFormat::Csv | ImportFormat::Auto => parse_reputation_csv(&content)?,
+            };
+
+            let mut summary: HashImportSummary = manager.store().import_reputation_batch(&rows)?;
+            summary.skipped = skipped;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                println!(
+                    "Imported {} Layer 1 hash reputation entries (skipped {} blank/header/comment lines)",
+                    summary.imported, summary.skipped
+                );
+            }
+        }
+    }
+
+    Ok(EXIT_CLEAN)
+}
+
+/// Executes Ed25519 rule feed signing, verification, and atomic update commands.
+///
+/// Complexity: $O(1)$ for `keygen`; $O(\sum |file_i|)$ for `sign`, `verify`, and `update`.
+pub fn run_rules(args: &RulesArgs, json: bool) -> CliResult<u8> {
+    match &args.action {
+        RulesAction::Keygen => {
+            let pair = generate_feed_keypair()?;
+            let output = RulesKeygenOutput {
+                public_key_hex: pair.public_key_hex,
+                secret_key_hex: pair.secret_key_hex.to_string(),
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&output)?);
+            } else {
+                println!("Generated Ed25519 rule feed keypair:");
+                println!("  public_key_hex : {}", output.public_key_hex);
+                println!("  secret_key_hex : {}", output.secret_key_hex);
+            }
+        }
+        RulesAction::Sign {
+            bundle,
+            feed_version,
+            secret_key,
+        } => {
+            let manifest: SignedRuleManifest = sign_rules_bundle(bundle, feed_version, secret_key)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&manifest)?);
+            } else {
+                println!(
+                    "Signed rule bundle '{}' (feed_version={}, files={})",
+                    bundle.display(),
+                    manifest.feed_version,
+                    manifest.files.len()
+                );
+            }
+        }
+        RulesAction::Verify { bundle, public_key } => {
+            let manifest: SignedRuleManifest = verify_rules_bundle(bundle, public_key)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&manifest)?);
+            } else {
+                println!(
+                    "Verified rule bundle '{}' (feed_version={}, files={})",
+                    bundle.display(),
+                    manifest.feed_version,
+                    manifest.files.len()
+                );
+            }
+        }
+        RulesAction::Update {
+            bundle,
+            public_key,
+            rules,
+        } => {
+            let summary: RuleUpdateSummary =
+                apply_verified_rules_update(bundle, rules, public_key)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                println!(
+                    "Atomically updated rules in '{}' to feed_version={} ({} files, {} compiled rules)",
+                    summary.rules_dir.display(),
+                    summary.feed_version,
+                    summary.files_installed,
+                    summary.rules_compiled
+                );
+            }
+        }
+    }
+
+    Ok(EXIT_CLEAN)
+}
+
 /// Executes the `diagnose` subcommand, validating rule compilation and SQLite WAL health.
 ///
 /// Complexity: $O(R + N \log N)$ where $R$ is total rule source bytes and $N$ active vault entries.
@@ -328,6 +696,7 @@ pub fn run_diagnose(args: &DiagnoseArgs, quarantine_dir: &Path, json: bool) -> C
     let manager = QuarantineManager::open(quarantine_dir)?;
     let journal_mode = manager.store().journal_mode()?;
     let active_entries = manager.list(false)?.len();
+    let reputation_entries = manager.store().list_reputation(None)?.len();
     let recent_telemetry = manager.recent_telemetry(100)?.len();
 
     let output = DiagnoseOutput {
@@ -337,6 +706,7 @@ pub fn run_diagnose(args: &DiagnoseArgs, quarantine_dir: &Path, json: bool) -> C
         vault_dir: manager.vault_dir().to_path_buf(),
         sqlite_journal_mode: journal_mode,
         active_quarantine_entries: active_entries,
+        reputation_entries,
         recent_telemetry_count: recent_telemetry,
     };
 
@@ -355,8 +725,10 @@ pub fn run_diagnose(args: &DiagnoseArgs, quarantine_dir: &Path, json: bool) -> C
             output.sqlite_journal_mode
         );
         println!(
-            "  Catalog      : {} active quarantined entries, {} recent telemetry events",
-            output.active_quarantine_entries, output.recent_telemetry_count
+            "  Catalog      : {} active quarantined entries, {} Layer 1 hashes, {} recent telemetry events",
+            output.active_quarantine_entries,
+            output.reputation_entries,
+            output.recent_telemetry_count
         );
     }
 

@@ -1,5 +1,6 @@
 //! `av-cli`: Command-line interface for Aegis EDR on-demand scanning,
-//! encrypted quarantine management, and diagnostics.
+//! encrypted quarantine management, Layer 1 hash reputation, signed rule feeds,
+//! and diagnostics.
 
 mod commands;
 mod error;
@@ -10,7 +11,9 @@ use clap::Parser;
 use tracing::error;
 use tracing_subscriber::EnvFilter;
 
-use crate::commands::{Cli, Commands, EXIT_ERROR, run_diagnose, run_quarantine, run_scan};
+use crate::commands::{
+    Cli, Commands, EXIT_ERROR, run_diagnose, run_hash, run_quarantine, run_rules, run_scan,
+};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -26,6 +29,8 @@ fn main() -> ExitCode {
     let result = match &cli.command {
         Commands::Scan(args) => run_scan(args, &cli.quarantine_dir, cli.json),
         Commands::Quarantine(args) => run_quarantine(args, &cli.quarantine_dir, cli.json),
+        Commands::Hash(args) => run_hash(args, &cli.quarantine_dir, cli.json),
+        Commands::Rules(args) => run_rules(args, cli.json),
         Commands::Diagnose(args) => run_diagnose(args, &cli.quarantine_dir, cli.json),
     };
 
@@ -70,6 +75,14 @@ mod tests {
         ])?;
         assert!(restore.json);
         assert!(matches!(restore.command, Commands::Quarantine(_)));
+
+        let hash_cmd = Cli::try_parse_from(["av-cli", "hash", "list", "--json"])?;
+        assert!(hash_cmd.json);
+        assert!(matches!(hash_cmd.command, Commands::Hash(_)));
+
+        let rules_cmd = Cli::try_parse_from(["av-cli", "rules", "keygen", "--json"])?;
+        assert!(rules_cmd.json);
+        assert!(matches!(rules_cmd.command, Commands::Rules(_)));
         Ok(())
     }
 }

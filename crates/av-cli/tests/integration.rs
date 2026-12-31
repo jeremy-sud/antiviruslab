@@ -318,3 +318,253 @@ fn cli_enforces_layer1_sqlite_hash_reputation_blocklist() -> Result<(), Box<dyn 
     );
     Ok(())
 }
+
+#[test]
+fn cli_hash_subcommands_manage_allow_block_import_and_remove()
+-> Result<(), Box<dyn std::error::Error>> {
+    let work = tempfile::tempdir()?;
+    let vault = work.path().join("vault");
+    let sample = work.path().join("custom.bin");
+    let payload = b"unique artifact controlled via av-cli hash commands";
+    fs::write(&sample, payload)?;
+    let metrics = SinglePassAnalyzer::analyze_bytes(payload);
+
+    // 1. Block via CLI and verify scan flags it malicious.
+    let block_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "hash",
+            "block",
+            &metrics.sha256,
+            "--algorithm",
+            "sha256",
+            "--threat",
+            "CLI.Blocked.Sample",
+        ])
+        .output()?;
+    assert_eq!(block_out.status.code(), Some(0));
+
+    let scan_blocked = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "scan",
+            "--rules",
+            &workspace_rules_dir().display().to_string(),
+            &sample.display().to_string(),
+        ])
+        .output()?;
+    assert_eq!(scan_blocked.status.code(), Some(2));
+
+    // 2. Allow via CLI (overrides previous entry) and verify scan returns clean.
+    let allow_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "hash",
+            "allow",
+            &metrics.sha256,
+            "--reason",
+            "approved release binary",
+        ])
+        .output()?;
+    assert_eq!(allow_out.status.code(), Some(0));
+
+    let scan_allowed = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "scan",
+            "--rules",
+            &workspace_rules_dir().display().to_string(),
+            &sample.display().to_string(),
+        ])
+        .output()?;
+    assert_eq!(scan_allowed.status.code(), Some(0));
+
+    // 3. Bulk CSV import + list + remove.
+    let csv_path = work.path().join("feed.csv");
+    let h1 = "1".repeat(64);
+    let h2 = "2".repeat(64);
+    fs::write(
+        &csv_path,
+        format!(
+            "hash_hex,algorithm,classification,label\n{h1},sha256,block,Bulk.One\n{h2},blake3,allow,Bulk.Two\n"
+        ),
+    )?;
+
+    let import_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "hash",
+            "import",
+            &csv_path.display().to_string(),
+        ])
+        .output()?;
+    assert_eq!(import_out.status.code(), Some(0));
+    let import_json: Value = serde_json::from_slice(&import_out.stdout)?;
+    assert_eq!(import_json["imported"], 2);
+
+    let list_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "hash",
+            "list",
+        ])
+        .output()?;
+    let list_json: Value = serde_json::from_slice(&list_out.stdout)?;
+    assert_eq!(list_json["count"], 3);
+
+    let remove_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "hash",
+            "remove",
+            &h1,
+        ])
+        .output()?;
+    let remove_json: Value = serde_json::from_slice(&remove_out.stdout)?;
+    assert_eq!(remove_json["removed"], true);
+    Ok(())
+}
+
+#[test]
+fn cli_rules_ed25519_sign_verify_update_and_reject_tamper() -> Result<(), Box<dyn std::error::Error>>
+{
+    let work = tempfile::tempdir()?;
+    let bundle = work.path().join("bundle");
+    let live_rules = work.path().join("live_rules");
+    let vault = work.path().join("vault");
+    fs::create_dir_all(&bundle)?;
+    fs::create_dir_all(&live_rules)?;
+
+    fs::write(
+        live_rules.join("baseline.yar"),
+        "rule Baseline_Only { condition: false }",
+    )?;
+    fs::write(
+        bundle.join("custom_threat.yar"),
+        r#"
+        rule Signed_Feed_Threat {
+            meta:
+                severity = "critical"
+                family = "feed_test"
+            strings:
+                $m = "AEGIS_SIGNED_UPDATE_DETECT_ME"
+            condition:
+                $m
+        }
+        "#,
+    )?;
+
+    // 1. Keygen
+    let keygen_out = Command::new(av_cli_bin())
+        .args(["--json", "rules", "keygen"])
+        .output()?;
+    assert_eq!(keygen_out.status.code(), Some(0));
+    let keys: Value = serde_json::from_slice(&keygen_out.stdout)?;
+    let pub_hex = keys["public_key_hex"]
+        .as_str()
+        .ok_or("missing public_key_hex")?
+        .to_string();
+    let sec_hex = keys["secret_key_hex"]
+        .as_str()
+        .ok_or("missing secret_key_hex")?
+        .to_string();
+
+    // 2. Sign bundle
+    let sign_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "rules",
+            "sign",
+            "--bundle",
+            &bundle.display().to_string(),
+            "--feed-version",
+            "2026.12.30-1",
+            "--secret-key",
+            &sec_hex,
+        ])
+        .output()?;
+    assert_eq!(sign_out.status.code(), Some(0));
+
+    // 3. Verify & atomic update
+    let verify_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "rules",
+            "verify",
+            "--bundle",
+            &bundle.display().to_string(),
+            "--public-key",
+            &pub_hex,
+        ])
+        .output()?;
+    assert_eq!(verify_out.status.code(), Some(0));
+
+    let update_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "rules",
+            "update",
+            "--bundle",
+            &bundle.display().to_string(),
+            "--public-key",
+            &pub_hex,
+            "--rules",
+            &live_rules.display().to_string(),
+        ])
+        .output()?;
+    assert_eq!(update_out.status.code(), Some(0));
+    let update_json: Value = serde_json::from_slice(&update_out.stdout)?;
+    assert_eq!(update_json["rules_compiled"], 1);
+
+    // 4. Scan against newly installed signed rule.
+    let target = work.path().join("trigger.dat");
+    fs::write(&target, b"prefix AEGIS_SIGNED_UPDATE_DETECT_ME suffix")?;
+    let scan_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "scan",
+            "--rules",
+            &live_rules.display().to_string(),
+            &target.display().to_string(),
+        ])
+        .output()?;
+    assert_eq!(scan_out.status.code(), Some(2));
+
+    // 5. Tamper bundle -> update MUST fail and leave live_rules untouched.
+    fs::write(
+        bundle.join("custom_threat.yar"),
+        "rule Tampered { condition: true }",
+    )?;
+    let tamper_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "rules",
+            "update",
+            "--bundle",
+            &bundle.display().to_string(),
+            "--public-key",
+            &pub_hex,
+            "--rules",
+            &live_rules.display().to_string(),
+        ])
+        .output()?;
+    assert_eq!(tamper_out.status.code(), Some(1));
+    assert!(live_rules.join("custom_threat.yar").exists());
+    Ok(())
+}
