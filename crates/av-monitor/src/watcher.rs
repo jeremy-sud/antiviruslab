@@ -153,6 +153,8 @@ impl FileMonitor for PollingFileMonitor {
                                     backend: MonitorBackendKind::Polling,
                                     observed_at: now,
                                     size_bytes: Some(stamp.size),
+                                    pid: None,
+                                    decision: None,
                                 };
                                 if tx.send(event).await.is_err() {
                                     return Err(MonitorError::ChannelClosed);
@@ -168,6 +170,8 @@ impl FileMonitor for PollingFileMonitor {
                                     backend: MonitorBackendKind::Polling,
                                     observed_at: now,
                                     size_bytes: None,
+                                    pid: None,
+                                    decision: None,
                                 };
                                 if tx.send(event).await.is_err() {
                                     return Err(MonitorError::ChannelClosed);

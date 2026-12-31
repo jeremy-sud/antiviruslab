@@ -17,10 +17,45 @@ use crate::error::{MonitorError, MonitorResult};
 pub enum MonitorBackendKind {
     /// Portable periodic metadata-diff directory watcher (requires no elevated capabilities).
     Polling,
-    /// Linux kernel `fanotify` on-access interception backend.
+    /// Linux kernel `fanotify` on-access interception backend (`FAN_OPEN_PERM` / `FAN_CLOSE_WRITE`).
     LinuxFanotify,
     /// Windows ETW / AMSI real-time telemetry backend.
     WindowsEtwAmsi,
+}
+
+/// Requested backend preference when initializing a monitor via [`crate::select_monitor`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitorPreference {
+    /// Prefer Linux `fanotify` when available and permitted; fall back cleanly to [`MonitorBackendKind::Polling`].
+    #[default]
+    Auto,
+    /// Require Linux `fanotify` (fails with [`MonitorError::InsufficientPrivileges`] if unprivileged).
+    Fanotify,
+    /// Always use the portable unprivileged [`PollingFileMonitor`](crate::PollingFileMonitor).
+    Polling,
+}
+
+/// Operating mode for Linux `fanotify` interception.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FanotifyMode {
+    /// Non-blocking audit/notification mode (`FAN_CLASS_NOTIF` + `FAN_CLOSE_WRITE`).
+    #[default]
+    Observe,
+    /// Synchronous preventive mode (`FAN_CLASS_CONTENT` + `FAN_OPEN_PERM | FAN_CLOSE_WRITE`).
+    /// Requires a decision callback to allow or deny file opens before processes access the file.
+    Enforce,
+}
+
+/// Synchronous access verdict returned to the Linux kernel for `FAN_OPEN_PERM` events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessDecision {
+    /// Permit the requesting process to open the file (`FAN_ALLOW`).
+    Allow,
+    /// Block the requesting process with `EPERM` (`FAN_DENY`).
+    Deny,
 }
 
 /// Type of filesystem mutation observed by a [`crate::watcher::FileMonitor`].
@@ -29,10 +64,12 @@ pub enum MonitorBackendKind {
 pub enum MonitorEventKind {
     /// A new regular file appeared in a watched directory.
     Created,
-    /// An existing regular file's length or modification timestamp changed.
+    /// An existing regular file was modified or closed after writing (`FAN_CLOSE_WRITE`).
     Modified,
     /// A previously observed regular file was removed or moved out of scope.
     Removed,
+    /// A process requested permission to open a file (`FAN_OPEN_PERM`).
+    OpenPermissionRequested,
 }
 
 /// Structured filesystem change event emitted to downstream scanning pipelines.
@@ -48,6 +85,10 @@ pub struct MonitorEvent {
     pub observed_at: DateTime<Utc>,
     /// Current file size in bytes when available (`None` for removals).
     pub size_bytes: Option<u64>,
+    /// Originating OS process ID when provided by kernel backends (e.g., `fanotify`).
+    pub pid: Option<i32>,
+    /// Access decision enforced when `kind == MonitorEventKind::OpenPermissionRequested`.
+    pub decision: Option<AccessDecision>,
 }
 
 /// Configuration controlling which paths a monitor observes and how exclusions are applied.

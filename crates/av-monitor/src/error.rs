@@ -28,6 +28,18 @@ pub enum MonitorError {
     #[error("watch root does not exist: '{}'", .0.display())]
     MissingRoot(PathBuf),
 
+    /// Insufficient OS capabilities (e.g., missing `CAP_SYS_ADMIN` for Linux `fanotify`).
+    #[error("insufficient privileges for monitor backend: {0}")]
+    InsufficientPrivileges(String),
+
+    /// Requested kernel monitoring backend is not available on this OS target.
+    #[error("unsupported platform for monitor backend: {0}")]
+    UnsupportedPlatform(String),
+
+    /// Kernel syscall error reported by the OS monitoring subsystem.
+    #[error("OS monitor subsystem error: {0}")]
+    System(String),
+
     /// Downstream event receiver channel closed unexpectedly.
     #[error("monitor event channel closed")]
     ChannelClosed,
