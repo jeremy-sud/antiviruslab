@@ -1,0 +1,133 @@
+# Arquitectura Técnica — Aegis EDR / AntivirusLab
+
+Este documento detalla la arquitectura modular, las decisiones de seguridad y el modelo de datos de **Aegis EDR (AntivirusLab)**.
+
+---
+
+## 1. Principios de diseño
+
+1. **Separación modular estricta:** la lógica pura de análisis nunca se acopla a la interfaz de usuario, a bases de datos ni a llamadas específicas del sistema operativo.
+2. **Zero-Trust Parsing:** todo archivo escaneado se considera potencialmente hostil o diseñado para explotar el propio motor antivirus. Por ello:
+   - `unsafe_code = "forbid"` en todo el workspace.
+   - `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"`, `clippy::panic = "deny"`.
+   - Toda ruta de análisis devuelve `Result<_, EngineError>` o hallazgos estructurados.
+3. **Defensa contra DoS y bombas de descompresión:** límites estrictos por tamaño de archivo, tamaño por miembro extraído, presupuesto total de extracción, conteo máximo de entradas, profundidad de anidamiento (`MAX_ARCHIVE_DEPTH = 3`) y timeout de ejecución YARA-X.
+4. **Privacidad y soberanía:** operación 100% local sin telemetría externa ni envío de archivos a terceros.
+
+---
+
+## 2. Grafo de dependencias entre crates
+
+```mermaid
+flowchart TD
+    CORE["av-core (motor puro sin estado)"]
+    QUAR["av-quarantine (AEAD + SQLite WAL)"]
+    MON["av-monitor (abstracción de watchers)"]
+    CLI["av-cli (binario CLI)"]
+    DAEMON["av-daemon (servicio asíncrono)"]
+
+    QUAR --> CORE
+    CLI --> CORE
+    CLI --> QUAR
+    DAEMON --> CORE
+    DAEMON --> QUAR
+    DAEMON --> MON
+```
+
+- `av-core` define el trait `HashReputationLookup`, manteniendo el núcleo libre de dependencias de base de datos.
+- `av-quarantine` implementa `HashReputationLookup` sobre `QuarantineStore` (SQLite WAL), inyectándose en `ScanEngine::with_reputation(...)` desde `av-cli` y `av-daemon`.
+
+---
+
+## 3. Pipeline de análisis en 4 capas (`av-core`)
+
+### Capa 1 — Métricas en una pasada y reputación de hashes
+
+`SinglePassAnalyzer` lee el flujo de entrada una única vez en bloques de 64 KiB (o sobre slice en memoria) para calcular simultáneamente:
+- `SHA-256` (64 caracteres hexadecimales).
+- `BLAKE3` (64 caracteres hexadecimales).
+- Tamaño exacto en bytes.
+- Entropía de Shannon $H = -\sum_{i=0}^{255} p_i \log_2(p_i)$ en el rango `[0.0, 8.0]`.
+
+A continuación consulta `HashReputationLookup`:
+- **`Allowlisted`:** cortocircuito inmediato con veredicto `Clean` (`score = 0`).
+- **`Blocklisted`:** agrega el indicador `HASH_BLOCKLISTED` con peso `100` (prioridad sobre allowlist en caso de conflicto).
+- **`Unknown`:** continúa hacia las capas 2, 3 y 4.
+
+### Capa 2 — Firmas YARA-X
+
+`YaraEngine` compila reglas `.yar`/`.yara` en un objeto inmutable `Arc<yara_x::Rules>` compartible entre hilos `rayon`/`tokio`. Cada escaneo crea un `yara_x::Scanner` aislado con `DEFAULT_YARA_TIMEOUT` (10 s) y mapea el metadato `severity` a pesos heurísticos:
+
+| Severidad YARA (`meta.severity`) | Peso por defecto |
+| :--- | :---: |
+| `low` / `info` | `20` |
+| `medium` / `moderate` | `45` |
+| `high` (valor por defecto) | `75` |
+| `critical` / `severe` | `100` |
+
+### Capa 3 — Inspección estructural (`goblin`) y archivos comprimidos
+
+#### Binarios `ELF` y `PE`
+- Slicing defensivo con `usize::try_from` y `checked_add`: nunca se llama a helpers que alojen `virtual_size` controlado por el atacante.
+- Anomalías detectadas:
+  - `WritableExecutableSection` (`W+X` en sección ELF o PE): peso `45`.
+  - `WritableExecutableSegment` (`PT_LOAD` con `PF_W | PF_X` en ELF): peso `45`.
+  - `MalformedHeader` (firma mágica `\x7fELF` o `MZ`+`PE\0\0` truncada/corrupta): peso `35`.
+  - `HighEntropyCodeSection` (sección ejecutable/código >= 256 B con entropía `> 7.4`): peso `30`.
+  - `ExecutableStack` (`PT_GNU_STACK` con `PF_X`): peso `25`.
+  - `SuspiciousPackerSection` (`UPX0`/`UPX1`, `.themida`, `.vmp0`, `.aspack`, etc.): peso `25`.
+  - `SectionOutOfBounds` (offset + tamaño excede el archivo): peso `25`.
+  - `SuspiciousImport` (APIs de inyección como `VirtualAllocEx`, `WriteProcessMemory`, `CreateRemoteThread`, `ptrace`, `memfd_create`): peso proporcional acotado (`15..=45`).
+
+#### Archivos comprimidos (`ZIP`, `TAR`, `TAR.GZ`)
+- Detección por números mágicos (`PK\x03\x04`, `\x1f\x8b`, `ustar`).
+- Profundidad máxima estricta: `MAX_ARCHIVE_DEPTH = 3`.
+- Lectura acotada mediante `std::io::Read::take(budget + 1)` con topes por entrada (`32 MiB`), acumulado (`64 MiB`) y cantidad de entradas (`256`).
+- Si un archivo dispara un límite anti-DoS, el extractor detiene la expansión sin fallo fatal y emite `ARCHIVE_RESOURCE_LIMIT` (peso `40`, marcando el contenedor como `Suspicious`).
+- Cada miembro extraído pasa recursivamente por las capas 1–3 conservando su ruta virtual (`outer.zip!inner.zip!payload`).
+
+### Capa 4 — Scoring heurístico y veredicto
+
+Los pesos de todos los indicadores se suman con aritmética saturada acotada a `[0, 100]`:
+
+| Rango de puntaje | Veredicto |
+| :---: | :--- |
+| `0 .. 29` | `Clean` |
+| `30 .. 69` | `Suspicious` |
+| `70 .. 100` | `Malicious` |
+
+---
+
+## 4. Bóveda de cuarentena y persistencia (`av-quarantine`)
+
+### Estructura en disco
+
+```text
+quarantine/
+├── master.key          # Clave simétrica de 256 bits (permisos 0o600 en Unix)
+├── catalog.db          # Base de datos SQLite en modo WAL (+ -wal / -shm)
+└── blobs/
+    └── <uuid>.qbin     # Ciphertext ChaCha20-Poly1305 + tag Poly1305 (0o600)
+```
+
+### Garantías criptográficas
+
+- **Algoritmo:** `ChaCha20-Poly1305` (RFC 8439) puro en Rust.
+- **Nonce:** 96 bits generados desde `OsRng` por cada archivo aislado.
+- **AAD (Additional Authenticated Data):** `aegis-edr-quarantine-v1:<uuid>:<sha256>`. Impide renombrar o intercambiar blobs cifrados entre registros distintos del catálogo.
+- **Gestión de clave:** almacenada en memoria dentro de `zeroize::Zeroizing<[u8; 32]>` para borrado automático al liberar.
+- **Aislamiento atómico:** el archivo original solo se elimina después de escribir y sincronizar (`sync_all`) el blob cifrado y confirmar la inserción en SQLite; ante cualquier error intermedio se revierte el blob.
+- **Restauración verificada:** descifra validando la etiqueta Poly1305, recalcula `SHA-256` del texto plano, impide sobreescribir archivos existentes salvo `--force`, sincroniza a disco y sobreescribe en ceros el blob retirado.
+
+### Esquema SQLite (`WAL`, `synchronous = FULL`, `foreign_keys = ON`)
+
+- `quarantine_entries`: inventario y ciclo de vida (`quarantined`, `restored`, `deleted`), rutas, hashes `SHA-256`/`BLAKE3`, veredicto, puntaje, `nonce_hex` y marcas temporales UTC RFC 3339.
+- `hash_reputation`: tabla indexada de hashes confiables (`allow`) y maliciosos (`block`) para Capa 1.
+- `scan_telemetry`: bitácora persistente de veredictos, puntajes e indicadores serializados en JSON.
+
+---
+
+## 5. Modelo de concurrencia (`rayon` y `tokio`)
+
+- **Escaneo bajo demanda (`av-cli`):** `WalkDir` recolecta archivos regulares (sin seguir enlaces simbólicos para evitar ciclos) y `rayon::par_iter()` ejecuta el pipeline en paralelo sobre la misma instancia inmutable de `ScanEngine`.
+- **Servicio continuo (`av-daemon`):** el monitor (`av-monitor`) emite `MonitorEvent` hacia un canal acotado `tokio::sync::mpsc` con contrapresión; cada escaneo CPU-intensivo se despacha mediante `tokio::task::spawn_blocking` para no bloquear el reactor asíncrono de `tokio`.

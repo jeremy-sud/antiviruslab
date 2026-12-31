@@ -1,0 +1,219 @@
+# Aegis EDR / AntivirusLab
+
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Rust](https://img.shields.io/badge/rust-Edition%202024-orange.svg)](https://www.rust-lang.org/)
+[![Version](https://img.shields.io/badge/version-v0.1.0-brightgreen.svg)](CHANGELOG.md)
+[![CI](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml/badge.svg)](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml)
+
+**Aegis EDR (AntivirusLab)** es un motor Antivirus y EDR **100% libre y de código abierto** bajo licencia **Apache 2.0**, escrito íntegramente en **Rust (Edition 2024)** con enfoque *Zero-Trust Parsing*, seguridad de memoria (`unsafe_code = "forbid"`), alta velocidad paralela y cero dependencias propietarias.
+
+Diseñado con prioridad en **Linux** y arquitectura modular extensible a **Windows**, Aegis combina firmas nativas `yara-x`, análisis criptográfico y de entropía en una sola pasada, inspección estructural de binarios `ELF`/`PE`, descompresión recursiva protegida contra *zip bombs*, bóveda de cuarentena cifrada con `ChaCha20-Poly1305` y catálogo local persistente en SQLite modo `WAL`.
+
+---
+
+## Características principales
+
+- **Pipeline Defense in Depth (4 capas):**
+  1. **Capa 1 — Reputación rápida de hashes:** cálculo simultáneo en una sola pasada de `SHA-256`, `BLAKE3` y entropía de Shannon (`O(n)` tiempo, `O(1)` memoria) + consulta a listas `allowlist`/`blocklist` en SQLite WAL.
+  2. **Capa 2 — Motor de firmas `yara-x`:** compilación y evaluación nativa en Rust (sin bindings C heredados de `libyara`), segura entre hilos y protegida con timeout anti-DoS.
+  3. **Capa 3 — Inspección estructural Zero-Trust (`goblin`) y archivos comprimidos:** análisis de cabeceras `ELF` (32/64) y `PE` (32/64) detectando secciones/segmentos `W+X`, stack ejecutable (`PT_GNU_STACK`), entropía `> 7.4` en código, secciones de packers (`UPX`, `Themida`, `VMProtect`), imports de inyección y cabeceras corruptas; además de extracción recursiva acotada (`ZIP`, `TAR`, `TAR.GZ`) con tope estricto de profundidad `3` y límites anti-zip-bomb.
+  4. **Capa 4 — Scoring heurístico ponderado:** correlación de indicadores en un puntaje normalizado `[0, 100]` con veredictos claros: `clean`, `suspicious` o `malicious`.
+- **Cuarentena cifrada AEAD (`ChaCha20-Poly1305`):**
+  - Nonce CSPRNG único de 96 bits por muestra aislada.
+  - AAD (Additional Authenticated Data) vinculado al UUID del registro y su `SHA-256` original para impedir intercambio o manipulación de blobs.
+  - Clave maestra de 256 bits protegida en memoria con `zeroize` y permisos `0o600` en disco.
+  - Restauración verificada (tag Poly1305 + `SHA-256` + protección contra sobreescritura) y borrado seguro con sobreescritura en ceros.
+- **Paralelismo y ejecución asíncrona:** `rayon` para escaneo recursivo paralelo en CLI y `tokio` para monitoreo continuo y cola de eventos en el daemon (`av-daemon`).
+- **Observabilidad lista para SIEM:** salida `--json` limpia en `stdout` y logs estructurados JSON con `tracing` en `stderr`.
+- **Garantías de robustez:** prohibido `unsafe`, `unwrap()`, `expect()` y `panic!()` en todo el workspace mediante lints de compilación.
+
+---
+
+## Arquitectura del pipeline
+
+```mermaid
+flowchart LR
+    A["Archivo / Flujo de entrada"] --> B["Capa 1: SHA-256 + BLAKE3 + Entropía (1 pasada) + SQLite Allow/Block"]
+    B -->|Allowlist| C["Clean (score 0)"]
+    B -->|Blocklist / Unknown| D["Capa 2: Firmas YARA-X en memoria"]
+    D --> E["Capa 3: Inspección ELF/PE (goblin) + Archivos ZIP/TAR/GZ (profundidad <= 3)"]
+    E --> F["Capa 4: Score heurístico ponderado (0..100)"]
+    F -->|0..29| G["Clean"]
+    F -->|30..69| H["Suspicious"]
+    F -->|70..100| I["Malicious -> Cuarentena AEAD opcional"]
+```
+
+---
+
+## Estructura del workspace
+
+| Ruta / Crate | Responsabilidad |
+| :--- | :--- |
+| [`crates/av-core`](crates/av-core) | Motor puro sin estado: `yara-x`, hashing `SHA-256`/`BLAKE3` + entropía de Shannon en una pasada, parser `ELF`/`PE` con `goblin`, descompresión acotada y pipeline paralelo con `rayon`. |
+| [`crates/av-quarantine`](crates/av-quarantine) | Bóveda cifrada `ChaCha20-Poly1305`, clave maestra `zeroize`, catálogo SQLite `WAL` (`rusqlite` bundled), tabla de reputación Capa 1 y telemetría de escaneos. |
+| [`crates/av-monitor`](crates/av-monitor) | Abstracciones de monitoreo de sistema de archivos en tiempo real (`FileMonitor`) y monitor asíncrono portable (`PollingFileMonitor`), listo para backends `fanotify`/`eBPF` y `ETW`/`AMSI`. |
+| [`crates/av-daemon`](crates/av-daemon) | Servicio asíncrono en segundo plano (`tokio`), cola acotada de eventos, recarga incremental de reglas YARA-X, telemetría y auto-cuarentena opcional. |
+| [`crates/av-cli`](crates/av-cli) | Interfaz de línea de comandos (`clap`) para escaneo bajo demanda, gestión de cuarentena y diagnóstico con soporte `--json`. |
+| [`rules/`](rules) | Reglas YARA-X (`.yar`) organizadas por familia y severidad (incluye [EICAR](rules/test/eicar.yar) e indicadores genéricos). |
+| [`quarantine/`](quarantine) | Directorio aislado por defecto para blobs cifrados `.qbin` y catálogo SQLite WAL. |
+
+Consulta la guía técnica detallada en [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+---
+
+## Inicio rápido
+
+### Requisitos previos
+
+- **Rust >= 1.85** (Edition 2024; probado con Rust `1.101.0`) y `cargo`.
+- Compilador C estándar (`gcc` o `clang`) únicamente para compilar el SQLite embebido (`rusqlite` feature `bundled`, sin librerías externas del sistema).
+
+### Compilación y pruebas
+
+```bash
+git clone https://github.com/jeremy-sud/antiviruslab.git
+cd antiviruslab
+
+# Compilar todo el workspace
+cargo build --workspace
+
+# Ejecutar toda la suite de pruebas unitarias y de integración
+cargo test --workspace
+
+# Verificar formato y lints estrictos
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+---
+
+## Uso de la CLI (`av-cli`)
+
+### 1. Diagnóstico del motor y bóveda
+
+```bash
+cargo run -p av-cli -- diagnose --json
+```
+
+### 2. Escaneo de un archivo o directorio
+
+```bash
+# Salida legible para humanos
+cargo run -p av-cli -- scan --rules rules ./mi-directorio
+
+# Salida JSON estructurada (ideal para automatización / SIEM)
+cargo run -p av-cli -- scan --rules rules --json ./mi-directorio
+
+# Escaneo con aislamiento automático en cuarentena para amenazas maliciosas
+cargo run -p av-cli -- scan --rules rules --quarantine --json ./mi-directorio
+```
+
+#### Códigos de salida de `av-cli`
+
+| Código | Significado |
+| :---: | :--- |
+| `0` | Operación completada sin amenazas maliciosas (`clean` o únicamente `suspicious`). |
+| `1` | Error operacional, de I/O, configuración o argumentos inválidos. |
+| `2` | Se detectó al menos un archivo clasificado como `malicious`. |
+
+#### Ejemplo de salida `--json` (`scan`)
+
+```json
+{
+  "scanned_at": "2026-12-30T18:15:00Z",
+  "rules_loaded": 3,
+  "summary": {
+    "root": "./samples",
+    "files_scanned": 2,
+    "clean_count": 1,
+    "suspicious_count": 0,
+    "malicious_count": 1,
+    "error_count": 0,
+    "reports": [
+      {
+        "target": "./samples/eicar.com",
+        "verdict": "malicious",
+        "score": 100,
+        "metrics": {
+          "size_bytes": 68,
+          "sha256": "275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f",
+          "shannon_entropy": 4.78
+        }
+      }
+    ]
+  },
+  "quarantined": []
+}
+```
+
+### 3. Gestión de cuarentena
+
+```bash
+# Listar muestras activas en cuarentena
+cargo run -p av-cli -- quarantine list --json
+
+# Listar historial completo (activas, restauradas y eliminadas)
+cargo run -p av-cli -- quarantine list --all --json
+
+# Restaurar una muestra a su ruta original (verifica AEAD + SHA-256)
+cargo run -p av-cli -- quarantine restore <UUID> --json
+
+# Restaurar a una ruta alternativa permitiendo sobreescritura
+cargo run -p av-cli -- quarantine restore <UUID> --destination /ruta/segura --force --json
+
+# Borrado seguro permanente (sobreescritura en ceros + unlink)
+cargo run -p av-cli -- quarantine delete <UUID> --json
+```
+
+### 4. Servicio en segundo plano (`av-daemon`)
+
+```bash
+cargo run -p av-daemon -- \
+  --rules rules \
+  --quarantine-dir quarantine \
+  --watch /ruta/a/monitorear \
+  --poll-interval-ms 500 \
+  --auto-quarantine
+```
+
+---
+
+## Reglas YARA-X
+
+Coloca cualquier archivo `.yar` o `.yara` dentro de `rules/` (por ejemplo, `rules/<familia>/<nombre>.yar`). El motor lee automáticamente los metadatos `severity` (`low`, `medium`, `high`, `critical`), `family` y `description`:
+
+```yara
+rule Example_Suspicious_Pattern
+{
+    meta:
+        description = "Detecta patrón sospechoso de prueba"
+        family = "custom"
+        severity = "high"
+
+    strings:
+        $marker = "SUSPICIOUS_MARKER_EXAMPLE" ascii
+
+    condition:
+        $marker
+}
+```
+
+---
+
+## Documentación adicional
+
+- [**ROADMAP.md**](ROADMAP.md) — Hoja de ruta técnica por versiones (`v0.1.0` → `v1.0.0`).
+- [**CHANGELOG.md**](CHANGELOG.md) — Historial de cambios en formato *Keep a Changelog*.
+- [**docs/ARCHITECTURE.md**](docs/ARCHITECTURE.md) — Arquitectura interna, modelo de scoring, esquema SQLite y criptografía AEAD.
+- [**docs/VERSIONING.md**](docs/VERSIONING.md) — Política de Semantic Versioning 2.0.0, Conventional Commits y flujo de releases.
+- [**SECURITY.md**](SECURITY.md) — Política de seguridad, modelo de amenazas y reporte responsable de vulnerabilidades.
+- [**CONTRIBUTING.md**](CONTRIBUTING.md) — Guía para contribuir con código y reglas YARA-X.
+- [**AGENTS.md**](AGENTS.md) — Especificación arquitectónica y reglas de ingeniería del proyecto.
+
+---
+
+## Licencia
+
+Este proyecto es software libre distribuido bajo la **Licencia Apache, Versión 2.0** ([LICENSE](LICENSE) y [NOTICE](NOTICE)).
+
+Cualquier persona u organización puede usar, estudiar, modificar y redistribuir este código libremente, incluso en proyectos comerciales o de código abierto, respetando los términos de atribución y protección de patentes de la licencia Apache 2.0.
