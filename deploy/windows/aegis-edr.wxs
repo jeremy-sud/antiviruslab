@@ -34,15 +34,6 @@
 
       <Component Id="CmpAvUi" Guid="9A6E8C52-4D3B-4E99-8A22-12B3C4D5E6F7">
         <File Id="AvUiExe" Source="$(var.BinDir)\av-ui.exe" KeyPath="yes" />
-        <Shortcut
-            Id="AegisUiStartMenuShortcut"
-            Directory="ApplicationProgramsFolder"
-            Name="Aegis Antivirus"
-            Description="Abrir interfaz local sencilla de Aegis Antivirus"
-            Arguments="--rules &quot;[RULESDIR]&quot; --quarantine-dir &quot;[QUARANTINEDIR]&quot;"
-            WorkingDirectory="INSTALLFOLDER"
-            Advertise="no" />
-        <RemoveFolder Id="CleanStartMenuDir" Directory="ApplicationProgramsFolder" On="uninstall" />
       </Component>
 
       <Component Id="CmpAvDaemon" Guid="7C4D6A30-2B19-4C77-AE00-23C4D5E6F7A8">
@@ -67,6 +58,26 @@
       </Component>
     </ComponentGroup>
 
+    <ComponentGroup Id="ShortcutComponents" Directory="ApplicationProgramsFolder">
+      <Component Id="CmpStartMenuShortcut" Guid="27F815E7-D6C4-4722-5905-78B9CADBEC01">
+        <Shortcut
+            Id="AegisUiStartMenuShortcut"
+            Name="Aegis Antivirus"
+            Description="Abrir interfaz local sencilla de Aegis Antivirus"
+            Target="[INSTALLFOLDER]av-ui.exe"
+            Arguments="--rules &quot;[RULESDIR]&quot; --quarantine-dir &quot;[QUARANTINEDIR]&quot;"
+            WorkingDirectory="INSTALLFOLDER" />
+        <RemoveFolder Id="CleanStartMenuDir" On="uninstall" />
+        <RegistryValue
+            Root="HKCU"
+            Key="Software\AegisEDR"
+            Name="StartMenuShortcut"
+            Type="integer"
+            Value="1"
+            KeyPath="yes" />
+      </Component>
+    </ComponentGroup>
+
     <ComponentGroup Id="ConfigAndRulesComponents">
       <Component Id="CmpWindowsToml" Directory="DATADIR" Guid="6B3C5921-1A08-4B66-9D01-34D5E6F7A8B9">
         <File Id="AegisWindowsToml" Name="aegis.toml" Source="$(var.RepoRoot)\deploy\windows\aegis-windows.toml" KeyPath="yes" />
@@ -84,6 +95,7 @@
 
     <Feature Id="MainFeature" Title="Aegis EDR Antivirus" Level="1">
       <ComponentGroupRef Id="ProductComponents" />
+      <ComponentGroupRef Id="ShortcutComponents" />
       <ComponentGroupRef Id="ConfigAndRulesComponents" />
     </Feature>
   </Package>

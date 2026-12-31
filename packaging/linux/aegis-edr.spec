@@ -1,3 +1,6 @@
+%global unit_dir %{?_unitdir}%{!?_unitdir:/lib/systemd/system}
+%global doc_dir %{_datadir}/doc/aegis-edr
+
 Name:           aegis-edr
 Version:        %{pkg_version}
 Release:        1%{?dist}
@@ -15,14 +18,19 @@ behavioral correlation, and a lightweight local web interface (av-ui).
 mkdir -p %{buildroot}%{_bindir}
 mkdir -p %{buildroot}%{_sysconfdir}/aegis
 mkdir -p %{buildroot}%{_datadir}/aegis/rules
-mkdir -p %{buildroot}%{_unitdir}
+mkdir -p %{buildroot}%{unit_dir}
+mkdir -p %{buildroot}%{doc_dir}
 mkdir -p %{buildroot}%{_sharedstatedir}/aegis/quarantine
 
 install -m 0755 %{bin_dir}/av-cli %{buildroot}%{_bindir}/av-cli
 install -m 0755 %{bin_dir}/av-daemon %{buildroot}%{_bindir}/av-daemon
 install -m 0755 %{bin_dir}/av-ui %{buildroot}%{_bindir}/av-ui
 install -m 0644 %{repo_root}/deploy/aegis.toml %{buildroot}%{_sysconfdir}/aegis/aegis.toml
-install -m 0644 %{repo_root}/deploy/aegis-edr.service %{buildroot}%{_unitdir}/aegis-edr.service
+install -m 0644 %{repo_root}/deploy/aegis-edr.service %{buildroot}%{unit_dir}/aegis-edr.service
+install -m 0644 %{repo_root}/LICENSE %{buildroot}%{doc_dir}/LICENSE
+install -m 0644 %{repo_root}/NOTICE %{buildroot}%{doc_dir}/NOTICE
+install -m 0644 %{repo_root}/README.md %{buildroot}%{doc_dir}/README.md
+install -m 0644 %{repo_root}/CHANGELOG.md %{buildroot}%{doc_dir}/CHANGELOG.md
 cp -r %{repo_root}/rules/. %{buildroot}%{_datadir}/aegis/rules/
 
 %post
@@ -42,12 +50,11 @@ if [ "$1" -eq 0 ] && command -v systemctl >/dev/null 2>&1; then
 fi
 
 %files
-%license %{repo_root}/LICENSE
-%doc %{repo_root}/README.md %{repo_root}/CHANGELOG.md %{repo_root}/NOTICE
 %{_bindir}/av-cli
 %{_bindir}/av-daemon
 %{_bindir}/av-ui
 %config(noreplace) %{_sysconfdir}/aegis/aegis.toml
 %{_datadir}/aegis/rules
-%{_unitdir}/aegis-edr.service
+%{unit_dir}/aegis-edr.service
+%{doc_dir}
 %dir %attr(0700,root,root) %{_sharedstatedir}/aegis/quarantine

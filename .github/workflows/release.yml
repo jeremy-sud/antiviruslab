@@ -87,6 +87,7 @@ jobs:
       - name: Build static musl release binaries
         env:
           CC_x86_64_unknown_linux_musl: musl-gcc
+          CFLAGS_x86_64_unknown_linux_musl: "-D_LARGEFILE64_SOURCE"
         run: cargo build --release --locked --target x86_64-unknown-linux-musl -p av-cli -p av-daemon -p av-ui
 
       - name: Package static musl archive
