@@ -46,3 +46,24 @@ max_file_size = 104857600
 
 # Bounded in-memory LRU verdict cache capacity (keyed by path + size + mtime + dev + inode)
 verdict_cache_capacity = 8192
+
+# Enable behavioral Linux process telemetry and sliding-window EDR correlation
+enable_process_monitor = true
+
+# Process telemetry backend: "auto" (eBPF if available, else /proc), "ebpf", or "procfs"
+process_backend = "auto"
+
+# Polling cadence in milliseconds for unprivileged /proc process telemetry
+process_poll_interval_ms = 500
+
+# Sliding temporal correlation window in seconds (process tree + recent file writes)
+correlation_window_secs = 300
+
+# Optional SIEM Elastic Common Schema (ECS 8.11) NDJSON alert log
+# siem_ecs_log_path = "/var/log/aegis/ecs-alerts.ndjson"
+
+# Optional Syslog RFC 5424 UDP collector address
+# syslog_udp_addr = "127.0.0.1:514"
+
+# Optional local loopback Prometheus metrics endpoint (GET /metrics, GET /healthz)
+# metrics_bind_addr = "127.0.0.1:9464"

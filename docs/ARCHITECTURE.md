@@ -134,6 +134,8 @@ quarantine/
 - `hash_reputation`: tabla indexada de hashes confiables (`allow`) y maliciosos (`block`) para Capa 1.
 - `trusted_signers`: huellas `SHA-256` de certificados X.509 de editores confiables para calibración Authenticode.
 - `scan_telemetry`: bitácora persistente de veredictos, puntajes e indicadores serializados en JSON.
+- `edr_alerts`: bitácora persistente de alertas conductuales EDR (`rule_id`, severidad, árbol `pid`/`ppid`/`comm`, `cmdline`, red y archivo correlacionado).
+- **Paquetes forenses cifrados (`AEGISFR1`):** `export_forensic_bundle` serializa cuarentena, telemetría, alertas EDR y editores confiables en un sobre `AEGISFR1 || nonce(12B) || ciphertext+tag` bajo `ChaCha20-Poly1305` (`0o600`).
 
 ---
 
@@ -143,4 +145,6 @@ quarantine/
 - **Caché LRU de veredictos (`av-core::VerdictCache`):** acelera accesos repetidos sobre archivos inmutables usando una clave `(path, size, mtime, dev, inode, generation)` en $O(\log C)$. Cualquier recarga de reglas (`SIGHUP`) incrementa `generation` y limpia el caché instantáneamente.
 - **Feeds firmados `Ed25519` (`av-core::feed`):** los paquetes de reglas incluyen `manifest.json` firmado con `Ed25519` (`verify_strict`), verificando digests `SHA-256`, ausencia de archivos no declarados y precompilación en directorio staging antes de ejecutar el intercambio atómico con rollback.
 - **Monitor Linux `fanotify` (`av-monitor::FanotifyFileMonitor`):** implementado sin `unsafe` mediante `nix::sys::fanotify` + `nix::poll` con dos modos (`observe` sobre `FAN_CLOSE_WRITE` y `enforce` preventivo sobre `FAN_OPEN_PERM`). Ignora eventos del propio PID y prefijos excluidos devolviendo `FAN_ALLOW` de inmediato para prevenir *deadlocks* del kernel, con fallback automático a `PollingFileMonitor` en entornos sin `CAP_SYS_ADMIN`.
+- **Telemetría de procesos y correlación EDR (`av-monitor::process` + `av-daemon::correlation`):** `LinuxProcfsProcessMonitor` (con catálogo de hooks CO-RE eBPF y fallback automático `Auto`) alimenta un `CorrelationEngine` con ventana deslizante acotada (6 reglas conductuales cruzando árbol de procesos, `memfd:`, `ptrace`, red y escrituras recientes en `/tmp`/`/var/tmp`/`/dev/shm`).
+- **SIEM y métricas (`av-daemon::siem`):** exportación nativa a **Elastic Common Schema 8.11** (NDJSON), **Syslog RFC 5424** (UDP) y endpoint HTTP loopback opcional **Prometheus `/metrics`** + `/healthz`.
 - **Servicio continuo (`av-daemon`):** configurable mediante `deploy/aegis.toml` y unidad endurecida `deploy/aegis-edr.service`; procesa eventos en `tokio::task::spawn_blocking` y recarga reglas en caliente ante `SIGHUP`.

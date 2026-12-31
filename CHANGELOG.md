@@ -9,9 +9,27 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 ## [Unreleased]
 
 ### Planned
-- Colector eBPF en `av-monitor` para telemetría conductual de procesos (`execve`, `memfd_create`, `ptrace`).
-- Motor de correlación temporal en `av-daemon` y exportación SIEM (ECS / syslog RFC 5424).
-- Subcomandos CLI de consulta forense de telemetría (`av-cli telemetry`).
+- Backend Windows `ETW` / `AMSI` en `av-monitor` y abstracción de servicio nativo Windows (SCM).
+- Empaquetado automatizado `.deb`, `.rpm` y binarios multi-plataforma reproducibles en GitHub Releases.
+
+## [0.4.0] - 2026-12-30
+
+### Added
+- **Telemetría de procesos Linux (`av-monitor::process`):**
+  - Nuevo trait `ProcessTelemetryMonitor`, catálogo de hooks CO-RE eBPF (`EBPF_PROBE_SPECS`), verificación de requisitos `check_ebpf_readiness`, selector `select_process_monitor` y colector sin privilegios `LinuxProcfsProcessMonitor` (detecta `exec`, ejecuciones *fileless* `/memfd:*`, adjuntos `ptrace` vía `TracerPid`, terminaciones y parseo `/proc/net/tcp{,6}`).
+- **Motor de correlación conductual EDR (`av-daemon::correlation`):**
+  - `CorrelationEngine` con ventana deslizante acotada (`max_tracked_processes`, `max_tracked_files`) y 6 reglas EDR de alta señal: `EDR_WEBSERVER_SHELL_SPAWN`, `EDR_FILELESS_MEMFD_EXEC`, `EDR_PTRACE_PROCESS_INJECTION`, `EDR_REVERSE_SHELL_CMDLINE`, `EDR_TEMP_DIR_EXEC_AFTER_WRITE` (correlación cruzada archivo+proceso) y `EDR_SUSPICIOUS_OUTBOUND_CONNECTION`.
+- **Exportación SIEM y métricas Prometheus (`av-daemon::siem`):**
+  - Formateadores **Elastic Common Schema (ECS 8.11.0)** (archivo NDJSON), **Syslog RFC 5424** (UDP) y servidor HTTP local opcional `/metrics` (formato Prometheus 0.0.4) + `/healthz` configurable desde `deploy/aegis.toml`.
+- **Respuesta a incidentes y paquetes forenses cifrados (`av-quarantine` + `av-cli`):**
+  - Tabla SQLite WAL `edr_alerts` y consultas filtradas `query_telemetry` / `query_edr_alerts`.
+  - Exportación y descifrado de paquetes forenses autenticados con `ChaCha20-Poly1305` (encabezado `AEGISFR1`, nonce CSPRNG de 96 bits, AAD `aegis-edr-forensic-bundle-v1`, permisos `0o600`).
+  - Nuevos subcomandos CLI `av-cli telemetry tail/query/alerts` y `av-cli forensic export/inspect` con salida `--json`.
+- **Pruebas:** suite ampliada a **57 pruebas automatizadas** cubriendo colector de procesos, 6 reglas de correlación EDR, SIEM ECS/RFC 5424, servidor HTTP Prometheus `/metrics`, paquetes forenses AEAD y flujo CLI completo.
+
+### Security
+- Confidencialidad e integridad autenticada (`ChaCha20-Poly1305`) en paquetes forenses exportados (`0o600`), rechazando cualquier modificación de un solo bit antes de entregar evidencia.
+- Tablas acotadas en el motor de correlación temporal para prevenir agotamiento de memoria bajo tormentas de creación de procesos o archivos.
 
 ## [0.3.0] - 2026-12-30
 
@@ -87,7 +105,8 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 - Endurecimiento en tiempo de compilación en todo el workspace: `unsafe_code = "forbid"`, `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"` y `clippy::panic = "deny"`.
 - Protección contra DoS por asignación de `virtual_size` manipulado en cabeceras `PE` mediante slicing con aritmética segura (`checked_add`).
 
-[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/jeremy-sud/antiviruslab/releases/tag/v0.1.0

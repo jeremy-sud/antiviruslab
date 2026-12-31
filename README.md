@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024-orange.svg)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-v0.3.0-brightgreen.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v0.4.0-brightgreen.svg)](CHANGELOG.md)
 [![CI](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml/badge.svg)](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml)
 
 **Aegis EDR (AntivirusLab)** es un motor Antivirus y EDR **100% libre y de código abierto** bajo licencia **Apache 2.0**, escrito íntegramente en **Rust (Edition 2024)** con enfoque *Zero-Trust Parsing*, seguridad de memoria (`unsafe_code = "forbid"`), alta velocidad paralela y cero dependencias propietarias.
@@ -26,6 +26,7 @@ Diseñado con prioridad en **Linux** y arquitectura modular extensible a **Windo
 - **Protección en tiempo real Linux (`fanotify`) y caché LRU:** intercepción *on-access* (`FAN_OPEN_PERM` en modo preventivo y `FAN_CLOSE_WRITE` en modo observación) con fallback automático sin privilegios a polling, caché LRU de veredictos por `mtime`/`inode` y recarga en caliente por `SIGHUP`.
 - **Actualización de firmas verificada con `Ed25519`:** firma, verificación estricta y reemplazo atómico de bundles de reglas YARA-X con precompilación en staging y rollback automático.
 - **Paralelismo y ejecución asíncrona:** `rayon` para escaneo recursivo paralelo en CLI y `tokio` para monitoreo continuo y cola de eventos en el daemon (`av-daemon`).
+- **Telemetría EDR, correlación conductual y SIEM:** colector de procesos Linux (`/proc` sin privilegios + catálogo CO-RE eBPF), motor de correlación temporal (servidor web → shell, ejecución *fileless* `memfd:`, `ptrace`, drop+exec en `/tmp` y conexiones C2), exportación **ECS 8.11** / **Syslog RFC 5424**, métricas **Prometheus `/metrics`** y paquetes forenses cifrados con `ChaCha20-Poly1305`.
 - **Observabilidad lista para SIEM:** salida `--json` limpia en `stdout` y logs estructurados JSON con `tracing` en `stderr`.
 - **Garantías de robustez:** prohibido `unsafe`, `unwrap()`, `expect()` y `panic!()` en todo el workspace mediante lints de compilación.
 
@@ -205,7 +206,22 @@ cargo run -p av-cli -- rules verify --bundle ./rules_bundle --public-key <PUBLIC
 cargo run -p av-cli -- rules update --bundle ./rules_bundle --public-key <PUBLIC_HEX> --rules ./rules --json
 ```
 
-### 7. Servicio en segundo plano (`av-daemon`) y `systemd`
+### 7. Telemetría histórica, alertas EDR y paquetes forenses cifrados
+
+```bash
+# Consultar escaneos recientes y filtrar por veredicto o SHA-256
+cargo run -p av-cli -- telemetry tail --verdict malicious --json
+cargo run -p av-cli -- telemetry query --sha256 <SHA256_64HEX> --json
+
+# Consultar alertas conductuales EDR generadas por el motor de correlación
+cargo run -p av-cli -- telemetry alerts --severity critical --json
+
+# Exportar e inspeccionar paquetes forenses cifrados con ChaCha20-Poly1305 (0o600)
+cargo run -p av-cli -- forensic export --output ./incidente.aegis --json
+cargo run -p av-cli -- forensic inspect ./incidente.aegis --json
+```
+
+### 8. Servicio en segundo plano (`av-daemon`) y `systemd`
 
 ```bash
 # Arranque usando configuración declarativa TOML (soporta SIGHUP para recarga en caliente)

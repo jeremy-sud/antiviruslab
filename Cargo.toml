@@ -10,7 +10,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Jeremy Alva <deadmooncr@gmail.com>", "Aegis EDR Contributors"]
@@ -54,7 +54,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 
 # Concurrency and async runtime
 rayon = "1.11"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "fs"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "fs", "net", "io-util"] }
 
 # CLI, serialization, observability, utilities
 clap = { version = "4.5", features = ["derive", "env"] }

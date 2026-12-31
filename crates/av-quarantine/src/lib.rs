@@ -19,10 +19,11 @@ pub use crypto::{
 };
 pub use error::{QuarantineError, QuarantineResult};
 pub use manager::{
-    BLOBS_SUBDIR, CATALOG_DB_FILENAME, MASTER_KEY_FILENAME, QuarantineManager, RestoreResult,
+    BLOBS_SUBDIR, CATALOG_DB_FILENAME, FORENSIC_BUNDLE_MAGIC, FORENSIC_SCHEMA_VERSION,
+    ForensicBundle, ForensicExportSummary, MASTER_KEY_FILENAME, QuarantineManager, RestoreResult,
 };
 pub use store::{
-    HashImportRow, HashImportSummary, HashReputationEntry, QuarantineRecord, QuarantineStatus,
-    QuarantineStore, TelemetryEvent, TrustedSignerEntry, parse_reputation_csv,
+    EdrAlertRecord, HashImportRow, HashImportSummary, HashReputationEntry, QuarantineRecord,
+    QuarantineStatus, QuarantineStore, TelemetryEvent, TrustedSignerEntry, parse_reputation_csv,
     parse_reputation_json, validate_reputation_fields, validate_sha256_hex,
 };

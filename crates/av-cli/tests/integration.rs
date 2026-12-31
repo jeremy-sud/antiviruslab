@@ -644,3 +644,118 @@ fn cli_signer_management_and_obfuscated_script_detection() -> Result<(), Box<dyn
     assert_eq!(scan_json["summary"]["suspicious_count"], 1);
     Ok(())
 }
+
+#[test]
+fn cli_telemetry_queries_and_encrypted_forensic_bundle_workflow()
+-> Result<(), Box<dyn std::error::Error>> {
+    use av_quarantine::EdrAlertRecord;
+
+    let work = tempfile::tempdir()?;
+    let vault = work.path().join("vault");
+    let sample = work.path().join("eicar.com");
+    fs::write(&sample, EICAR_BYTES)?;
+
+    // Initialize vault and run a scan so telemetry is persisted in SQLite WAL.
+    let manager = QuarantineManager::open(&vault)?;
+    manager.record_edr_alert(&EdrAlertRecord {
+        id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".to_string(),
+        rule_id: "EDR_FILELESS_MEMFD_EXEC".to_string(),
+        title: "Fileless memfd execution detected".to_string(),
+        severity: "critical".to_string(),
+        score: 95,
+        pid: 7777,
+        ppid: Some(1),
+        comm: "memfd_stage".to_string(),
+        parent_comm: Some("systemd".to_string()),
+        exe_path: Some("/memfd:stage (deleted)".to_string()),
+        cmdline: vec!["memfd_stage".to_string()],
+        remote_addr: None,
+        remote_port: None,
+        related_file: None,
+        observed_at: "2026-12-30T18:55:00Z".to_string(),
+    })?;
+
+    let scan_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "scan",
+            "--rules",
+            &workspace_rules_dir().display().to_string(),
+            &sample.display().to_string(),
+        ])
+        .output()?;
+    assert_eq!(scan_out.status.code(), Some(2));
+
+    // 1. `telemetry tail --verdict malicious --json`
+    let tail_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "telemetry",
+            "tail",
+            "--verdict",
+            "malicious",
+        ])
+        .output()?;
+    assert_eq!(tail_out.status.code(), Some(0));
+    let tail_json: Value = serde_json::from_slice(&tail_out.stdout)?;
+    assert_eq!(tail_json["count"], 1);
+    assert_eq!(tail_json["events"][0]["sha256"], EICAR_SHA256);
+
+    // 2. `telemetry alerts --severity critical --json`
+    let alerts_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "telemetry",
+            "alerts",
+            "--severity",
+            "critical",
+        ])
+        .output()?;
+    assert_eq!(alerts_out.status.code(), Some(0));
+    let alerts_json: Value = serde_json::from_slice(&alerts_out.stdout)?;
+    assert_eq!(alerts_json["count"], 1);
+    assert_eq!(
+        alerts_json["alerts"][0]["rule_id"],
+        "EDR_FILELESS_MEMFD_EXEC"
+    );
+
+    // 3. `forensic export` + `forensic inspect`
+    let bundle_path = work.path().join("case_001.aegis");
+    let export_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "forensic",
+            "export",
+            "--output",
+            &bundle_path.display().to_string(),
+        ])
+        .output()?;
+    assert_eq!(export_out.status.code(), Some(0));
+    let export_json: Value = serde_json::from_slice(&export_out.stdout)?;
+    assert_eq!(export_json["edr_alerts"], 1);
+    assert_eq!(export_json["scan_telemetry"], 1);
+
+    let inspect_out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "forensic",
+            "inspect",
+            &bundle_path.display().to_string(),
+        ])
+        .output()?;
+    assert_eq!(inspect_out.status.code(), Some(0));
+    let inspect_json: Value = serde_json::from_slice(&inspect_out.stdout)?;
+    assert_eq!(inspect_json["edr_alerts"][0]["pid"], 7777);
+    assert_eq!(inspect_json["scan_telemetry"][0]["sha256"], EICAR_SHA256);
+    Ok(())
+}

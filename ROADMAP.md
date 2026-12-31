@@ -13,8 +13,8 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 | **`v0.1.0`** | **Bootstrap del motor y bóveda AEAD** | ✅ Completado | Workspace modular, `av-core` 4 capas, `av-quarantine` AEAD + SQLite WAL, `av-monitor`/`av-daemon` base y `av-cli --json`. |
 | **`v0.2.0`** | **Protección en tiempo real Linux y firmas incrementales** | ✅ Completado | Backend nativo `fanotify` (on-access), caché LRU de veredictos, CLI de hashes Capa 1, feeds `Ed25519` atómicos y `systemd` + `SIGHUP`. |
 | **`v0.3.0`** | **Análisis binario avanzado y heurística calibrada** | ✅ Completado | Soporte `Mach-O` (32/64/Fat), Authenticode X.509 + `trusted_signers`, heurísticas PE/scripts ofuscados, `XZ`/`BZIP2`/`7z` y fuzzing (`cargo-fuzz` + CI). |
-| **`v0.4.0`** | **Telemetría EDR con eBPF y correlación conductual** | 🚧 Siguiente | Sondas eBPF (`execve`, sockets, `memfd_create`, `ptrace`), motor de correlación de procesos y exportación OpenTelemetry / SIEM (ECS/CEF). |
-| **`v0.5.0`** | **Soporte multiplataforma Windows y empaquetado** | 📋 Planificado | Integración `ETW`/`AMSI`, servicio Windows nativo, instaladores `.deb`/`.rpm`/`.msi` y binarios reproducibles. |
+| **`v0.4.0`** | **Telemetría EDR con eBPF y correlación conductual** | ✅ Completado | Colector Linux `/proc` + especificación CO-RE eBPF, motor de correlación temporal (6 reglas), SIEM ECS 8.11/RFC 5424, Prometheus `/metrics` y paquetes forenses AEAD. |
+| **`v0.5.0`** | **Soporte multiplataforma Windows y empaquetado** | 🚧 Siguiente | Integración `ETW`/`AMSI`, servicio Windows nativo, instaladores `.deb`/`.rpm`/`.msi` y binarios reproducibles. |
 | **`v1.0.0`** | **Release estable de producción (LTS)** | 🎯 Objetivo | Auditoría externa de seguridad/fuzzing continuo, estabilidad de API/CLI/esquema SQLite y soporte de largo plazo. |
 
 ---
@@ -61,18 +61,18 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 
 ---
 
-### `v0.4.0` — Telemetría de procesos eBPF y correlación EDR 🚧
+### `v0.4.0` — Telemetría de procesos eBPF y correlación EDR ✅
 
-**Objetivo:** Evolucionar de antivirus basado en archivos a EDR con visibilidad conductual de procesos y red.
+**Estado:** Completado (`2026-12-30`).
 
-- [ ] **Colector eBPF en `av-monitor` (Linux):** eventos de ejecución de procesos (`execve`), ejecución sin archivo (`memfd_create`), depuración/inyección (`ptrace`, `process_vm_writev`) y conexiones salientes anómalas.
-- [ ] **Motor de correlación temporal en `av-daemon`:** reglas de comportamiento basadas en árbol de procesos (ej. servidor web generando shell interactiva) con ventanas de tiempo acotadas.
-- [ ] **Exportación SIEM y observabilidad:** soporte de salida en formato ECS (Elastic Common Schema), syslog RFC 5424 y métricas Prometheus (`/metrics` local opcional).
-- [ ] **Respuesta controlada a incidentes:** comandos CLI para consultar telemetría histórica (`av-cli telemetry tail/query`) y exportar paquetes forenses cifrados.
+- [x] **Colector de procesos Linux (`eBPF` CO-RE + `/proc`) en `av-monitor`:** catálogo de sondas CO-RE (`sched_process_exec`, `sys_enter_memfd_create`, `sys_enter_ptrace`, `tcp_v4_connect`) con chequeo de privilegios y colector sin privilegios `LinuxProcfsProcessMonitor` 100% seguro (`unsafe_code = "forbid"`), detectando ejecuciones, `memfd:`, adjuntos `ptrace` (`TracerPid`) y endpoints `/proc/net/tcp{,6}`.
+- [x] **Motor de correlación temporal en `av-daemon` (`CorrelationEngine`):** ventana deslizante acotada correlacionando árbol de procesos y escrituras recientes en disco con 6 reglas conductuales (`EDR_WEBSERVER_SHELL_SPAWN`, `EDR_FILELESS_MEMFD_EXEC`, `EDR_PTRACE_PROCESS_INJECTION`, `EDR_REVERSE_SHELL_CMDLINE`, `EDR_TEMP_DIR_EXEC_AFTER_WRITE`, `EDR_SUSPICIOUS_OUTBOUND_CONNECTION`).
+- [x] **Exportación SIEM y observabilidad (`av-daemon::siem`):** formateadores **Elastic Common Schema (ECS 8.11.0)** (NDJSON), **Syslog RFC 5424** (UDP) y endpoint HTTP local opcional **Prometheus `/metrics`** + `/healthz` en `tokio::net::TcpListener`.
+- [x] **Respuesta controlada a incidentes (`av-quarantine` + `av-cli`):** tabla SQLite WAL `edr_alerts`, comandos `av-cli telemetry tail/query/alerts` y exportación/inspección de paquetes forenses cifrados con `ChaCha20-Poly1305` (`av-cli forensic export/inspect`).
 
 ---
 
-### `v0.5.0` — Multiplataforma Windows y distribución empaquetada 📋
+### `v0.5.0` — Multiplataforma Windows y distribución empaquetada 🚧
 
 **Objetivo:** Extender la protección en tiempo real a estaciones y servidores Windows y facilitar la instalación en ambos ecosistemas.
 

@@ -17,10 +17,61 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::crypto::{
-    VaultKey, build_aad, decode_nonce_hex, decrypt_blob, encrypt_blob, write_restricted_file,
+    NONCE_LEN, VaultKey, build_aad, decode_nonce_hex, decrypt_blob, encrypt_blob,
+    write_restricted_file,
 };
 use crate::error::{QuarantineError, QuarantineResult};
-use crate::store::{QuarantineRecord, QuarantineStatus, QuarantineStore, TelemetryEvent};
+use crate::store::{
+    EdrAlertRecord, QuarantineRecord, QuarantineStatus, QuarantineStore, TelemetryEvent,
+    TrustedSignerEntry,
+};
+
+/// Magic 8-byte file header identifying an AEAD-encrypted Aegis forensic bundle.
+pub const FORENSIC_BUNDLE_MAGIC: &[u8; 8] = b"AEGISFR1";
+
+/// Schema version embedded inside [`ForensicBundle`] JSON payloads.
+pub const FORENSIC_SCHEMA_VERSION: u32 = 1;
+
+/// Domain-separated AEAD AAD binding encrypted forensic bundles.
+const FORENSIC_BUNDLE_AAD: &[u8] = b"aegis-edr-forensic-bundle-v1";
+
+/// Complete incident-response forensic snapshot serialized inside an encrypted bundle.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForensicBundle {
+    /// Forensic bundle schema version (`1`).
+    pub schema_version: u32,
+    /// RFC 3339 UTC timestamp when the bundle was exported.
+    pub exported_at: String,
+    /// Vault directory path from which this snapshot originated.
+    pub vault_dir: String,
+    /// Quarantine catalog entries (all lifecycle states).
+    pub quarantine_entries: Vec<QuarantineRecord>,
+    /// Recent scan telemetry audit events.
+    pub scan_telemetry: Vec<TelemetryEvent>,
+    /// Recent behavioral EDR correlation alerts.
+    pub edr_alerts: Vec<EdrAlertRecord>,
+    /// Registered trusted X.509 publisher signers.
+    pub trusted_signers: Vec<TrustedSignerEntry>,
+}
+
+/// Summary returned after exporting an AEAD-encrypted forensic package to disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForensicExportSummary {
+    /// Output filesystem path written with `0o600` permissions.
+    pub output_path: PathBuf,
+    /// Lowercase hex `SHA-256` digest of the encrypted on-disk bundle.
+    pub ciphertext_sha256: String,
+    /// On-disk byte length of the encrypted bundle.
+    pub ciphertext_bytes: u64,
+    /// Number of quarantine catalog records included.
+    pub quarantine_entries: usize,
+    /// Number of scan telemetry records included.
+    pub scan_telemetry: usize,
+    /// Number of behavioral EDR alerts included.
+    pub edr_alerts: usize,
+    /// RFC 3339 UTC export timestamp.
+    pub exported_at: String,
+}
 
 /// Default filename for the SQLite WAL catalog database inside the vault root.
 pub const CATALOG_DB_FILENAME: &str = "catalog.db";
@@ -318,6 +369,116 @@ impl QuarantineManager {
         self.store.recent_telemetry(limit)
     }
 
+    /// Queries scan telemetry with optional `verdict` and `sha256` filters.
+    ///
+    /// Complexity: $O(N)$ worst-case bounded by `limit`.
+    pub fn query_telemetry(
+        &self,
+        limit: usize,
+        verdict: Option<&str>,
+        sha256: Option<&str>,
+    ) -> QuarantineResult<Vec<TelemetryEvent>> {
+        self.store.query_telemetry(limit, verdict, sha256)
+    }
+
+    /// Persists a behavioral [`EdrAlertRecord`] into the SQLite WAL catalog.
+    ///
+    /// Complexity: $O(\log N)$ time.
+    pub fn record_edr_alert(&self, alert: &EdrAlertRecord) -> QuarantineResult<()> {
+        self.store.record_edr_alert(alert)
+    }
+
+    /// Queries behavioral EDR alerts with optional `severity` and `rule_id` filters.
+    ///
+    /// Complexity: $O(N)$ worst-case bounded by `limit`.
+    pub fn query_edr_alerts(
+        &self,
+        limit: usize,
+        severity: Option<&str>,
+        rule_id: Option<&str>,
+    ) -> QuarantineResult<Vec<EdrAlertRecord>> {
+        self.store.query_edr_alerts(limit, severity, rule_id)
+    }
+
+    /// Exports an AEAD-encrypted (`ChaCha20-Poly1305`) forensic package containing quarantine
+    /// metadata, recent scan telemetry, EDR behavioral alerts, and trusted signers.
+    ///
+    /// On-disk envelope: `AEGISFR1 (8 B) || nonce (12 B) || ciphertext+tag` with `0o600` permissions.
+    ///
+    /// Complexity: $O(N)$ serialization and encryption time.
+    pub fn export_forensic_bundle(
+        &self,
+        output_path: &Path,
+        limit: usize,
+    ) -> QuarantineResult<ForensicExportSummary> {
+        let exported_at = Utc::now().to_rfc3339();
+        let quarantine_entries = self.store.list_records(true)?;
+        let scan_telemetry = self.store.query_telemetry(limit, None, None)?;
+        let edr_alerts = self.store.query_edr_alerts(limit, None, None)?;
+        let trusted_signers = self.store.list_trusted_signers()?;
+
+        let bundle = ForensicBundle {
+            schema_version: FORENSIC_SCHEMA_VERSION,
+            exported_at: exported_at.clone(),
+            vault_dir: self.vault_dir.display().to_string(),
+            quarantine_entries,
+            scan_telemetry,
+            edr_alerts,
+            trusted_signers,
+        };
+
+        let plaintext = serde_json::to_vec_pretty(&bundle)?;
+        let encrypted = encrypt_blob(&self.key, &plaintext, FORENSIC_BUNDLE_AAD)?;
+
+        let mut envelope = Vec::with_capacity(
+            FORENSIC_BUNDLE_MAGIC.len() + NONCE_LEN + encrypted.ciphertext.len(),
+        );
+        envelope.extend_from_slice(FORENSIC_BUNDLE_MAGIC);
+        envelope.extend_from_slice(&encrypted.nonce);
+        envelope.extend_from_slice(&encrypted.ciphertext);
+
+        if let Some(parent) = output_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|err| QuarantineError::io_with_path(parent, err))?;
+        }
+        write_restricted_file(output_path, &envelope)?;
+
+        let metrics = SinglePassAnalyzer::analyze_bytes(&envelope);
+        Ok(ForensicExportSummary {
+            output_path: output_path.to_path_buf(),
+            ciphertext_sha256: metrics.sha256,
+            ciphertext_bytes: metrics.size_bytes,
+            quarantine_entries: bundle.quarantine_entries.len(),
+            scan_telemetry: bundle.scan_telemetry.len(),
+            edr_alerts: bundle.edr_alerts.len(),
+            exported_at,
+        })
+    }
+
+    /// Decrypts, authenticates (`ChaCha20-Poly1305`), and parses an encrypted forensic package.
+    ///
+    /// Complexity: $O(|file|)$ time and space.
+    pub fn decrypt_forensic_bundle(&self, bundle_path: &Path) -> QuarantineResult<ForensicBundle> {
+        let envelope =
+            fs::read(bundle_path).map_err(|err| QuarantineError::io_with_path(bundle_path, err))?;
+        let header_len = FORENSIC_BUNDLE_MAGIC.len() + NONCE_LEN;
+        if envelope.len() <= header_len
+            || &envelope[..FORENSIC_BUNDLE_MAGIC.len()] != FORENSIC_BUNDLE_MAGIC
+        {
+            return Err(QuarantineError::Crypto(
+                "invalid or truncated Aegis forensic bundle header".to_string(),
+            ));
+        }
+        let nonce: [u8; NONCE_LEN] = envelope[FORENSIC_BUNDLE_MAGIC.len()..header_len]
+            .try_into()
+            .map_err(|_| QuarantineError::Crypto("invalid forensic bundle nonce".to_string()))?;
+        let ciphertext = &envelope[header_len..];
+        let plaintext = decrypt_blob(&self.key, &nonce, ciphertext, FORENSIC_BUNDLE_AAD)?;
+        let bundle: ForensicBundle = serde_json::from_slice(&plaintext)?;
+        Ok(bundle)
+    }
+
     /// Exposes a reference to the underlying [`QuarantineStore`] for hash reputation updates.
     ///
     /// Complexity: $O(1)$ time and space.
@@ -451,6 +612,64 @@ mod tests {
         manager.secure_delete(&record.id)?;
         assert!(!blob_path.exists());
         assert_eq!(manager.get(&record.id)?.status, QuarantineStatus::Deleted);
+        Ok(())
+    }
+
+    #[test]
+    fn edr_alerts_and_encrypted_forensic_bundle_roundtrip_with_tamper_check()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let workdir = tempfile::tempdir()?;
+        let vault_dir = workdir.path().join("vault");
+        let manager = QuarantineManager::open(&vault_dir)?;
+
+        let alert = EdrAlertRecord {
+            id: Uuid::new_v4().to_string(),
+            rule_id: "EDR_WEBSERVER_SHELL_SPAWN".to_string(),
+            title: "Web server spawned interactive shell".to_string(),
+            severity: "critical".to_string(),
+            score: 90,
+            pid: 2048,
+            ppid: Some(1024),
+            comm: "bash".to_string(),
+            parent_comm: Some("nginx".to_string()),
+            exe_path: Some("/usr/bin/bash".to_string()),
+            cmdline: vec!["bash".to_string(), "-i".to_string()],
+            remote_addr: None,
+            remote_port: None,
+            related_file: None,
+            observed_at: Utc::now().to_rfc3339(),
+        };
+        manager.record_edr_alert(&alert)?;
+
+        let queried = manager.query_edr_alerts(10, Some("critical"), None)?;
+        assert_eq!(queried.len(), 1);
+        assert_eq!(queried[0].rule_id, "EDR_WEBSERVER_SHELL_SPAWN");
+
+        let bundle_path = workdir.path().join("incident.aegis");
+        let summary = manager.export_forensic_bundle(&bundle_path, 50)?;
+        assert_eq!(summary.edr_alerts, 1);
+
+        // Plaintext rule ID must not leak inside encrypted bundle.
+        let raw_bundle = fs::read(&bundle_path)?;
+        assert!(
+            !raw_bundle
+                .windows(b"EDR_WEBSERVER_SHELL_SPAWN".len())
+                .any(|w| w == b"EDR_WEBSERVER_SHELL_SPAWN")
+        );
+
+        let decrypted = manager.decrypt_forensic_bundle(&bundle_path)?;
+        assert_eq!(decrypted.edr_alerts.len(), 1);
+        assert_eq!(decrypted.edr_alerts[0], alert);
+
+        // Tampering ciphertext must fail AEAD authentication.
+        let mut tampered = raw_bundle;
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0x42;
+        fs::write(&bundle_path, tampered)?;
+        assert!(matches!(
+            manager.decrypt_forensic_bundle(&bundle_path),
+            Err(QuarantineError::Crypto(_))
+        ));
         Ok(())
     }
 }

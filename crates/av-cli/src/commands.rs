@@ -10,8 +10,9 @@ use av_core::{
     verify_rules_bundle,
 };
 use av_quarantine::{
-    HashImportSummary, HashReputationEntry, QuarantineManager, QuarantineRecord, RestoreResult,
-    TrustedSignerEntry, parse_reputation_csv, parse_reputation_json, validate_reputation_fields,
+    EdrAlertRecord, ForensicBundle, ForensicExportSummary, HashImportSummary, HashReputationEntry,
+    QuarantineManager, QuarantineRecord, RestoreResult, TelemetryEvent, TrustedSignerEntry,
+    parse_reputation_csv, parse_reputation_json, validate_reputation_fields,
 };
 use chrono::Utc;
 use clap::{Args, Parser, Subcommand, ValueEnum};
@@ -68,6 +69,10 @@ pub enum Commands {
     Signer(SignerArgs),
     /// Sign, verify, and atomically update Ed25519-authenticated YARA-X rule bundles.
     Rules(RulesArgs),
+    /// Query historical scan telemetry and behavioral EDR alerts stored in SQLite WAL.
+    Telemetry(TelemetryArgs),
+    /// Export and inspect ChaCha20-Poly1305 encrypted incident-response forensic bundles.
+    Forensic(ForensicArgs),
     /// Inspect engine health, loaded YARA-X rules, and SQLite WAL vault status.
     Diagnose(DiagnoseArgs),
 }
@@ -267,6 +272,79 @@ pub enum RulesAction {
     },
 }
 
+/// Arguments for the `telemetry` incident-response command group.
+#[derive(Debug, Args)]
+pub struct TelemetryArgs {
+    /// Telemetry query operation to execute.
+    #[command(subcommand)]
+    pub action: TelemetryAction,
+}
+
+/// Telemetry & EDR alert query subcommands.
+#[derive(Debug, Subcommand)]
+pub enum TelemetryAction {
+    /// Show the most recent scan telemetry events.
+    Tail {
+        /// Maximum number of events to return.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Optional verdict filter (`clean`, `suspicious`, `malicious`).
+        #[arg(long)]
+        verdict: Option<String>,
+    },
+    /// Query historical scan telemetry filtered by verdict and/or SHA-256 digest.
+    Query {
+        /// Maximum number of events to return.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Optional verdict filter (`clean`, `suspicious`, `malicious`).
+        #[arg(long)]
+        verdict: Option<String>,
+        /// Optional exact lowercase 64-character `SHA-256` digest filter.
+        #[arg(long)]
+        sha256: Option<String>,
+    },
+    /// Query persisted behavioral EDR correlation alerts.
+    Alerts {
+        /// Maximum number of alerts to return.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Optional severity filter (`low`, `medium`, `high`, `critical`).
+        #[arg(long)]
+        severity: Option<String>,
+        /// Optional exact correlation rule ID filter (e.g., `EDR_WEBSERVER_SHELL_SPAWN`).
+        #[arg(long)]
+        rule: Option<String>,
+    },
+}
+
+/// Arguments for the `forensic` encrypted incident bundle command group.
+#[derive(Debug, Args)]
+pub struct ForensicArgs {
+    /// Forensic bundle operation to execute.
+    #[command(subcommand)]
+    pub action: ForensicAction,
+}
+
+/// Encrypted forensic package subcommands.
+#[derive(Debug, Subcommand)]
+pub enum ForensicAction {
+    /// Export quarantine metadata, scan telemetry, and EDR alerts into an AEAD-encrypted bundle.
+    Export {
+        /// Output file path for the encrypted `.aegis` forensic bundle (`0o600`).
+        #[arg(long)]
+        output: PathBuf,
+        /// Maximum telemetry and alert records included per table.
+        #[arg(long, default_value_t = 200)]
+        limit: usize,
+    },
+    /// Decrypt, authenticate (`ChaCha20-Poly1305`), and display an encrypted forensic bundle.
+    Inspect {
+        /// Path to the encrypted forensic bundle file.
+        file: PathBuf,
+    },
+}
+
 /// Arguments for the `diagnose` subcommand.
 #[derive(Debug, Args)]
 pub struct DiagnoseArgs {
@@ -377,6 +455,24 @@ pub struct RulesKeygenOutput {
     pub public_key_hex: String,
     /// Hex-encoded 32-byte Ed25519 private signing seed (keep offline and restricted).
     pub secret_key_hex: String,
+}
+
+/// Structured output returned by `av-cli telemetry tail` / `query`.
+#[derive(Debug, Serialize)]
+pub struct TelemetryListOutput {
+    /// Total matching scan telemetry records returned.
+    pub count: usize,
+    /// Scan telemetry events ordered newest-first.
+    pub events: Vec<TelemetryEvent>,
+}
+
+/// Structured output returned by `av-cli telemetry alerts`.
+#[derive(Debug, Serialize)]
+pub struct EdrAlertsOutput {
+    /// Total matching behavioral EDR alerts returned.
+    pub count: usize,
+    /// Behavioral EDR correlation alerts ordered newest-first.
+    pub alerts: Vec<EdrAlertRecord>,
 }
 
 /// Structured output returned by `av-cli diagnose`.
@@ -800,6 +896,126 @@ pub fn run_rules(args: &RulesArgs, json: bool) -> CliResult<u8> {
                     summary.files_installed,
                     summary.rules_compiled
                 );
+            }
+        }
+    }
+
+    Ok(EXIT_CLEAN)
+}
+
+/// Executes `telemetry tail`, `telemetry query`, and `telemetry alerts`.
+///
+/// Complexity: $O(N)$ bounded by `limit`.
+pub fn run_telemetry(args: &TelemetryArgs, quarantine_dir: &Path, json: bool) -> CliResult<u8> {
+    let manager = QuarantineManager::open(quarantine_dir)?;
+
+    match &args.action {
+        TelemetryAction::Tail { limit, verdict } => {
+            let events = manager.query_telemetry(*limit, verdict.as_deref(), None)?;
+            emit_telemetry_output(events, json)?;
+        }
+        TelemetryAction::Query {
+            limit,
+            verdict,
+            sha256,
+        } => {
+            let events = manager.query_telemetry(*limit, verdict.as_deref(), sha256.as_deref())?;
+            emit_telemetry_output(events, json)?;
+        }
+        TelemetryAction::Alerts {
+            limit,
+            severity,
+            rule,
+        } => {
+            let alerts = manager.query_edr_alerts(*limit, severity.as_deref(), rule.as_deref())?;
+            let output = EdrAlertsOutput {
+                count: alerts.len(),
+                alerts,
+            };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&output)?);
+            } else {
+                println!("EDR Behavioral Alerts: {} entries", output.count);
+                for alert in &output.alerts {
+                    println!(
+                        "  [{}] score={:3} pid={} comm={} rule={} at={} — {}",
+                        alert.severity.to_uppercase(),
+                        alert.score,
+                        alert.pid,
+                        alert.comm,
+                        alert.rule_id,
+                        alert.observed_at,
+                        alert.title
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(EXIT_CLEAN)
+}
+
+fn emit_telemetry_output(events: Vec<TelemetryEvent>, json: bool) -> CliResult<()> {
+    let output = TelemetryListOutput {
+        count: events.len(),
+        events,
+    };
+    if json {
+        println!("{}", serde_json::to_string_pretty(&output)?);
+    } else {
+        println!("Scan Telemetry: {} events", output.count);
+        for ev in &output.events {
+            println!(
+                "  #{} [{}] score={:3} {} {} ({})",
+                ev.id,
+                ev.verdict.to_uppercase(),
+                ev.score,
+                ev.threat_name,
+                ev.target,
+                ev.recorded_at
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Executes `forensic export` and `forensic inspect` using the vault's `ChaCha20-Poly1305` key.
+///
+/// Complexity: $O(N)$ serialization/encryption or decryption time.
+pub fn run_forensic(args: &ForensicArgs, quarantine_dir: &Path, json: bool) -> CliResult<u8> {
+    let manager = QuarantineManager::open(quarantine_dir)?;
+
+    match &args.action {
+        ForensicAction::Export { output, limit } => {
+            let summary: ForensicExportSummary = manager.export_forensic_bundle(output, *limit)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                println!(
+                    "Exported encrypted forensic bundle -> {} ({} bytes, sha256={}, {} quarantine, {} telemetry, {} EDR alerts)",
+                    summary.output_path.display(),
+                    summary.ciphertext_bytes,
+                    summary.ciphertext_sha256,
+                    summary.quarantine_entries,
+                    summary.scan_telemetry,
+                    summary.edr_alerts
+                );
+            }
+        }
+        ForensicAction::Inspect { file } => {
+            let bundle: ForensicBundle = manager.decrypt_forensic_bundle(file)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&bundle)?);
+            } else {
+                println!(
+                    "Aegis Forensic Bundle (schema v{}, exported_at={})",
+                    bundle.schema_version, bundle.exported_at
+                );
+                println!("  Vault              : {}", bundle.vault_dir);
+                println!("  Quarantine entries : {}", bundle.quarantine_entries.len());
+                println!("  Scan telemetry     : {}", bundle.scan_telemetry.len());
+                println!("  EDR alerts         : {}", bundle.edr_alerts.len());
+                println!("  Trusted signers    : {}", bundle.trusted_signers.len());
             }
         }
     }

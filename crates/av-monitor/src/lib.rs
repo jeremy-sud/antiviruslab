@@ -8,6 +8,7 @@
 pub mod error;
 pub mod event;
 pub mod fanotify;
+pub mod process;
 pub mod watcher;
 
 use tracing::warn;
@@ -18,6 +19,12 @@ pub use event::{
     MonitorPreference, WatchConfig,
 };
 pub use fanotify::{FanotifyFileMonitor, PermissionCallback, path_matches_scope};
+pub use process::{
+    EBPF_PROBE_SPECS, EbpfProbeSpec, LinuxProcfsProcessMonitor, ProcessBackendKind, ProcessEvent,
+    ProcessEventKind, ProcessMonitorConfig, ProcessMonitorPreference, ProcessTelemetryMonitor,
+    check_ebpf_readiness, is_memfd_exe_path, parse_proc_net_ipv4_endpoint,
+    parse_proc_net_ipv6_endpoint, select_process_monitor,
+};
 pub use watcher::{FileMonitor, PollingFileMonitor};
 
 /// Selects and instantiates the appropriate [`FileMonitor`] according to `preference`.

@@ -1,16 +1,21 @@
-//! `av-daemon`: Asynchronous background scanning daemon library for Aegis EDR.
+//! `av-daemon`: Asynchronous background scanning and EDR correlation daemon library.
 //!
 //! Connects [`av_monitor::FileMonitor`] (native Linux `fanotify` or portable polling fallback)
-//! to a bounded `tokio` event queue, executes CPU-bound layered scanning (`av-core`) inside
-//! `spawn_blocking` accelerated by [`av_core::VerdictCache`], logs structured telemetry into
-//! SQLite WAL, supports live `SIGHUP` rule hot-reloads, and optionally auto-quarantines
-//! malicious files via [`av_quarantine::QuarantineManager`].
+//! and [`av_monitor::ProcessTelemetryMonitor`] (`/proc` or eBPF CO-RE) to bounded `tokio`
+//! queues, executes CPU-bound layered scanning (`av-core`) inside `spawn_blocking` accelerated
+//! by [`av_core::VerdictCache`], correlates behavioral process/file telemetry via
+//! [`CorrelationEngine`], exports SIEM events (`ECS 8.11` & `Syslog RFC 5424`), serves optional
+//! local Prometheus `/metrics`, and isolates malicious files via [`av_quarantine::QuarantineManager`].
 
+pub mod correlation;
 pub mod error;
+pub mod siem;
 
 use std::fs;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use av_core::{
@@ -18,14 +23,20 @@ use av_core::{
 };
 use av_monitor::{
     AccessDecision, FanotifyMode, MonitorEvent, MonitorEventKind, MonitorPreference,
-    PermissionCallback, WatchConfig, select_monitor,
+    PermissionCallback, ProcessEvent, ProcessMonitorConfig, ProcessMonitorPreference, WatchConfig,
+    select_monitor, select_process_monitor,
 };
 use av_quarantine::QuarantineManager;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tracing::{error, info, warn};
 
+pub use correlation::CorrelationEngine;
 pub use error::{DaemonError, DaemonResult};
+pub use siem::{
+    DaemonMetrics, ECS_VERSION, SiemSink, format_edr_alert_ecs, format_edr_alert_rfc5424,
+    format_scan_report_ecs, spawn_metrics_server,
+};
 
 /// Runtime configuration for [`DaemonService`], loadable from `aegis.toml` or CLI flags.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +64,20 @@ pub struct DaemonConfig {
     pub max_file_size: u64,
     /// Maximum number of file verdicts cached in the in-memory LRU [`VerdictCache`].
     pub verdict_cache_capacity: usize,
+    /// Enable behavioral process telemetry collection and EDR correlation rules.
+    pub enable_process_monitor: bool,
+    /// Preferred process telemetry backend (`auto`, `ebpf`, or `procfs`).
+    pub process_backend: ProcessMonitorPreference,
+    /// Polling interval in milliseconds for unprivileged `/proc` process telemetry.
+    pub process_poll_interval_ms: u64,
+    /// Sliding time window in seconds for behavioral EDR correlation.
+    pub correlation_window_secs: u64,
+    /// Optional path to append Elastic Common Schema (ECS 8.11) NDJSON SIEM alerts.
+    pub siem_ecs_log_path: Option<PathBuf>,
+    /// Optional UDP target (`host:port`) for Syslog RFC 5424 alert forwarding.
+    pub syslog_udp_addr: Option<String>,
+    /// Optional loopback HTTP address (e.g., `127.0.0.1:9464`) serving Prometheus `/metrics`.
+    pub metrics_bind_addr: Option<String>,
 }
 
 impl Default for DaemonConfig {
@@ -69,6 +94,13 @@ impl Default for DaemonConfig {
             queue_capacity: 256,
             max_file_size: av_core::pipeline::DEFAULT_MAX_FILE_SIZE,
             verdict_cache_capacity: DEFAULT_CACHE_CAPACITY,
+            enable_process_monitor: false,
+            process_backend: ProcessMonitorPreference::Auto,
+            process_poll_interval_ms: 500,
+            correlation_window_secs: 300,
+            siem_ecs_log_path: None,
+            syslog_udp_addr: None,
+            metrics_bind_addr: None,
         }
     }
 }
@@ -86,7 +118,7 @@ impl DaemonConfig {
         Ok(config)
     }
 
-    /// Validates queue capacity, cache capacity, polling cadence, and watch paths.
+    /// Validates queue capacity, cache capacity, polling cadence, correlation window, and watch paths.
     ///
     /// Complexity: $O(1)$ time and space.
     pub fn validate(&self) -> DaemonResult<()> {
@@ -95,20 +127,27 @@ impl DaemonConfig {
                 "queue_capacity must be strictly positive".to_string(),
             ));
         }
-        if self.poll_interval_ms == 0 {
+        if self.poll_interval_ms == 0 || self.process_poll_interval_ms == 0 {
             return Err(DaemonError::InvalidConfig(
-                "poll_interval_ms must be strictly positive".to_string(),
+                "poll intervals must be strictly positive".to_string(),
             ));
         }
-        if self.verdict_cache_capacity == 0 {
+        if self.verdict_cache_capacity == 0 || self.correlation_window_secs == 0 {
             return Err(DaemonError::InvalidConfig(
-                "verdict_cache_capacity must be strictly positive".to_string(),
+                "cache capacity and correlation window must be strictly positive".to_string(),
             ));
         }
         if self.watch_paths.is_empty() {
             return Err(DaemonError::InvalidConfig(
                 "at least one watch path must be specified".to_string(),
             ));
+        }
+        if let Some(ref addr) = self.metrics_bind_addr
+            && addr.parse::<SocketAddr>().is_err()
+        {
+            return Err(DaemonError::InvalidConfig(format!(
+                "invalid metrics_bind_addr '{addr}' (expected ip:port, e.g. 127.0.0.1:9464)"
+            )));
         }
         Ok(())
     }
@@ -146,20 +185,23 @@ pub struct ProcessedEvent {
     pub action: DaemonAction,
 }
 
-/// Background scanning daemon coordinating monitoring (`fanotify`/`polling`), LRU verdict
-/// caching, incremental rule reloads (`SIGHUP`), telemetry persistence, and optional
-/// auto-quarantine.
+/// Background scanning and EDR correlation daemon coordinating filesystem monitoring,
+/// process telemetry, LRU verdict caching, SIEM export, Prometheus metrics, and quarantine.
 pub struct DaemonService {
     config: DaemonConfig,
     engine: Arc<RwLock<ScanEngine>>,
+    rules_loaded: Arc<AtomicUsize>,
     cache: Arc<VerdictCache>,
     quarantine: Arc<QuarantineManager>,
+    correlation: Arc<Mutex<CorrelationEngine>>,
+    siem: SiemSink,
+    metrics: Arc<DaemonMetrics>,
 }
 
 impl DaemonService {
     /// Initializes [`DaemonService`], compiling YARA-X rules from `config.rules_dir`,
-    /// creating the LRU [`VerdictCache`], opening the SQLite WAL quarantine vault, and
-    /// wiring Layer 1 hash reputation lookup.
+    /// creating the LRU [`VerdictCache`] and [`CorrelationEngine`], opening the SQLite WAL
+    /// quarantine vault, and wiring Layer 1 reputation + trusted signers.
     ///
     /// Complexity: $O(R)$ where $R$ is the total size of YARA-X rules compiled.
     pub fn new(config: DaemonConfig) -> DaemonResult<Self> {
@@ -167,13 +209,22 @@ impl DaemonService {
         let quarantine = Arc::new(QuarantineManager::open(&config.quarantine_dir)?);
         let cache = Arc::new(VerdictCache::new(config.verdict_cache_capacity));
         let engine = build_engine(&config, &quarantine, &cache)?;
+        let rule_count = engine.yara_rule_count();
+        let siem = SiemSink::new(
+            config.siem_ecs_log_path.clone(),
+            config.syslog_udp_addr.clone(),
+        );
+        let correlation = Arc::new(Mutex::new(CorrelationEngine::new(Duration::from_secs(
+            config.correlation_window_secs,
+        ))));
 
         info!(
             rules_dir = %config.rules_dir.display(),
-            rules_loaded = engine.yara_rule_count(),
+            rules_loaded = rule_count,
             quarantine_dir = %config.quarantine_dir.display(),
             monitor_backend = ?config.monitor_backend,
             fanotify_mode = ?config.fanotify_mode,
+            process_monitor = config.enable_process_monitor,
             auto_quarantine = config.auto_quarantine,
             cache_capacity = config.verdict_cache_capacity,
             "Aegis daemon service initialized"
@@ -182,8 +233,12 @@ impl DaemonService {
         Ok(Self {
             config,
             engine: Arc::new(RwLock::new(engine)),
+            rules_loaded: Arc::new(AtomicUsize::new(rule_count)),
             cache,
             quarantine,
+            correlation,
+            siem,
+            metrics: Arc::new(DaemonMetrics::default()),
         })
     }
 
@@ -201,6 +256,7 @@ impl DaemonService {
             .write()
             .map_err(|_| DaemonError::TaskJoin("engine RwLock poisoned".to_string()))?;
         *guard = updated;
+        self.rules_loaded.store(count, Ordering::Relaxed);
         let generation = self.cache.invalidate_all();
         info!(
             rules_loaded = count,
@@ -224,10 +280,16 @@ impl DaemonService {
         self.cache.stats()
     }
 
-    /// Runs the asynchronous monitor and bounded scan queue loop until `shutdown` signals `true`.
+    /// Returns a shared handle to the daemon's atomic [`DaemonMetrics`].
     ///
-    /// When `observer` is `Some(tx)`, every [`ProcessedEvent`] is also forwarded to `tx`
-    /// for telemetry subscribers or integration tests.
+    /// Complexity: $O(1)$ time and space.
+    pub fn metrics(&self) -> Arc<DaemonMetrics> {
+        Arc::clone(&self.metrics)
+    }
+
+    /// Runs the asynchronous filesystem monitor, optional process telemetry collector,
+    /// behavioral correlation engine, and optional Prometheus `/metrics` server until
+    /// `shutdown` signals `true`.
     ///
     /// Complexity: $O(1)$ per queued event dispatch plus per-file scanning cost on blocking workers.
     pub async fn run(
@@ -289,9 +351,43 @@ impl DaemonService {
         let (event_tx, mut event_rx) = mpsc::channel::<MonitorEvent>(self.config.queue_capacity);
         let monitor_handle = monitor.start(event_tx, shutdown.clone());
 
+        // Optional process telemetry monitor (eBPF / Linux /proc).
+        let (proc_tx, mut proc_rx) = mpsc::channel::<ProcessEvent>(self.config.queue_capacity);
+        let proc_handle = if self.config.enable_process_monitor {
+            let proc_cfg = ProcessMonitorConfig {
+                poll_interval: Duration::from_millis(self.config.process_poll_interval_ms),
+                ebpf_object_path: None,
+                capture_network: true,
+            };
+            let proc_mon = select_process_monitor(proc_cfg, self.config.process_backend)?;
+            Some(proc_mon.start(proc_tx, shutdown.clone()))
+        } else {
+            drop(proc_tx);
+            None
+        };
+
+        // Optional loopback Prometheus /metrics server.
+        let metrics_handle = if let Some(ref addr_str) = self.config.metrics_bind_addr {
+            let addr: SocketAddr = addr_str.parse().map_err(|_| {
+                DaemonError::InvalidConfig(format!("invalid metrics_bind_addr '{addr_str}'"))
+            })?;
+            let (_, handle) = spawn_metrics_server(
+                addr,
+                Arc::clone(&self.metrics),
+                Arc::clone(&self.cache),
+                Arc::clone(&self.rules_loaded),
+                shutdown.clone(),
+            )
+            .await?;
+            Some(handle)
+        } else {
+            None
+        };
+
         info!(
             backend = ?active_backend,
             watch_count = self.config.watch_paths.len(),
+            process_monitor = self.config.enable_process_monitor,
             queue_capacity = self.config.queue_capacity,
             "daemon event loop started"
         );
@@ -311,7 +407,12 @@ impl DaemonService {
                     if matches!(event.kind, MonitorEventKind::Removed) {
                         continue;
                     }
-                    match self.process_event(event).await {
+                    if matches!(event.kind, MonitorEventKind::Created | MonitorEventKind::Modified)
+                        && let Ok(mut corr) = self.correlation.lock()
+                    {
+                        corr.record_file_write(event.path.clone(), event.observed_at);
+                    }
+                    match self.process_file_event(event).await {
                         Ok(Some(processed)) => {
                             if let Some(ref obs) = observer {
                                 let _ = obs.send(processed).await;
@@ -323,21 +424,69 @@ impl DaemonService {
                         }
                     }
                 }
+                maybe_proc = proc_rx.recv(), if proc_handle.is_some() => {
+                    let Some(proc_event) = maybe_proc else {
+                        continue;
+                    };
+                    self.handle_process_event(proc_event);
+                }
             }
         }
 
         match monitor_handle.await {
             Ok(Ok(())) => {}
-            Ok(Err(err)) => warn!(error = %err, "monitor exited with warning"),
-            Err(join_err) => error!(error = %join_err, "monitor task join error"),
+            Ok(Err(err)) => warn!(error = %err, "file monitor exited with warning"),
+            Err(join_err) => error!(error = %join_err, "file monitor task join error"),
+        }
+        if let Some(handle) = proc_handle {
+            match handle.await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => warn!(error = %err, "process monitor exited with warning"),
+                Err(join_err) => error!(error = %join_err, "process monitor task join error"),
+            }
+        }
+        if let Some(handle) = metrics_handle {
+            let _ = handle.await;
         }
 
         Ok(())
     }
 
-    /// Scans a single observed file on a blocking worker thread, logs SQLite telemetry,
-    /// and isolates malicious files if `auto_quarantine` is enabled.
-    async fn process_event(&self, event: MonitorEvent) -> DaemonResult<Option<ProcessedEvent>> {
+    fn handle_process_event(&self, event: ProcessEvent) {
+        self.metrics
+            .process_events_total
+            .fetch_add(1, Ordering::Relaxed);
+
+        let alerts = match self.correlation.lock() {
+            Ok(mut corr) => corr.evaluate_process_event(&event),
+            Err(_) => return,
+        };
+
+        for alert in alerts {
+            self.metrics
+                .edr_alerts_total
+                .fetch_add(1, Ordering::Relaxed);
+            warn!(
+                alert_id = %alert.id,
+                rule_id = %alert.rule_id,
+                severity = %alert.severity,
+                score = alert.score,
+                pid = alert.pid,
+                comm = %alert.comm,
+                title = %alert.title,
+                "EDR behavioral correlation alert triggered"
+            );
+            if let Err(err) = self.quarantine.record_edr_alert(&alert) {
+                warn!(error = %err, "failed persisting EDR alert to SQLite WAL");
+            }
+            self.siem.emit_edr_alert(&alert);
+        }
+    }
+
+    async fn process_file_event(
+        &self,
+        event: MonitorEvent,
+    ) -> DaemonResult<Option<ProcessedEvent>> {
         if !event.path.exists() {
             return Ok(None);
         }
@@ -350,14 +499,30 @@ impl DaemonService {
             guard.clone()
         };
         let quarantine = Arc::clone(&self.quarantine);
+        let metrics = Arc::clone(&self.metrics);
+        let siem = self.siem.clone();
         let auto_quarantine = self.config.auto_quarantine;
         let was_denied = event.decision == Some(AccessDecision::Deny);
         let path = event.path;
 
         let processed = tokio::task::spawn_blocking(move || -> DaemonResult<ProcessedEvent> {
             let report = engine_snapshot.scan_file(&path)?;
+            metrics.scans_total.fetch_add(1, Ordering::Relaxed);
+            match report.verdict {
+                Verdict::Clean => metrics.scans_clean_total.fetch_add(1, Ordering::Relaxed),
+                Verdict::Suspicious => metrics
+                    .scans_suspicious_total
+                    .fetch_add(1, Ordering::Relaxed),
+                Verdict::Malicious => metrics
+                    .scans_malicious_total
+                    .fetch_add(1, Ordering::Relaxed),
+            };
+
             if let Err(err) = quarantine.record_telemetry(&report) {
                 warn!(path = %path.display(), error = %err, "failed recording scan telemetry");
+            }
+            if report.verdict != Verdict::Clean {
+                siem.emit_scan_report(&report);
             }
 
             let threat_name = report.primary_threat_name();
@@ -366,6 +531,7 @@ impl DaemonService {
                 Verdict::Suspicious => DaemonAction::AlertOnly,
                 Verdict::Malicious if auto_quarantine => {
                     let record = quarantine.quarantine_file(&path, Some(&report), None)?;
+                    metrics.quarantined_total.fetch_add(1, Ordering::Relaxed);
                     DaemonAction::Quarantined {
                         quarantine_id: record.id,
                     }
@@ -448,6 +614,7 @@ mod tests {
         let rules_dir = work.path().join("rules");
         let watch_dir = work.path().join("watched");
         let vault_dir = work.path().join("quarantine");
+        let ecs_log = work.path().join("siem_ecs.ndjson");
         fs::create_dir_all(&rules_dir)?;
         fs::create_dir_all(&watch_dir)?;
         fs::write(rules_dir.join("eicar.yar"), EICAR_RULE)?;
@@ -464,6 +631,13 @@ mod tests {
             queue_capacity: 64,
             max_file_size: av_core::pipeline::DEFAULT_MAX_FILE_SIZE,
             verdict_cache_capacity: 128,
+            enable_process_monitor: false,
+            process_backend: ProcessMonitorPreference::Procfs,
+            process_poll_interval_ms: 100,
+            correlation_window_secs: 300,
+            siem_ecs_log_path: Some(ecs_log.clone()),
+            syslog_udp_addr: None,
+            metrics_bind_addr: None,
         };
 
         let service = Arc::new(DaemonService::new(config)?);
@@ -490,6 +664,7 @@ mod tests {
         assert!(!threat_path.exists());
         assert_eq!(service.quarantine().list(false)?.len(), 1);
         assert!(!service.quarantine().recent_telemetry(5)?.is_empty());
+        assert!(fs::read_to_string(&ecs_log)?.contains("EICAR_Daemon_Test"));
 
         let _ = shutdown_tx.send(true);
         handle.await??;
@@ -513,6 +688,10 @@ poll_interval_ms = 250
 auto_quarantine = true
 queue_capacity = 512
 verdict_cache_capacity = 8192
+enable_process_monitor = true
+process_backend = "auto"
+correlation_window_secs = 600
+metrics_bind_addr = "127.0.0.1:9464"
 "#,
         )?;
 
@@ -520,6 +699,9 @@ verdict_cache_capacity = 8192
         assert_eq!(cfg.monitor_backend, MonitorPreference::Auto);
         assert_eq!(cfg.fanotify_mode, FanotifyMode::Enforce);
         assert_eq!(cfg.verdict_cache_capacity, 8192);
+        assert!(cfg.enable_process_monitor);
+        assert_eq!(cfg.correlation_window_secs, 600);
+        assert_eq!(cfg.metrics_bind_addr.as_deref(), Some("127.0.0.1:9464"));
         assert!(cfg.auto_quarantine);
         Ok(())
     }
