@@ -632,3 +632,132 @@ async fn automatic_realtime_protection_quick_scan_and_compact_storage() -> TestR
     running.handle.await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn scheduled_scans_and_ed25519_signed_rule_updates_from_ui() -> TestResult {
+    let tmp = tempdir()?;
+    let vault_dir = tmp.path().join("vault");
+    let live_rules = tmp.path().join("live_rules");
+    let watched_dir = tmp.path().join("watched");
+    let bundle_dir = tmp.path().join("signed_bundle");
+    fs::create_dir_all(&live_rules)?;
+    fs::create_dir_all(&watched_dir)?;
+    fs::create_dir_all(&bundle_dir)?;
+
+    // Start with the workspace EICAR rule copied into a private live_rules directory.
+    fs::copy(
+        workspace_rules_dir().join("test/eicar.yar"),
+        live_rules.join("eicar.yar"),
+    )?;
+
+    let mut cfg = test_ui_config(
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        vault_dir,
+        vec![watched_dir.clone()],
+        false,
+    );
+    cfg.rules_dir = live_rules.clone();
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let running = UiServer::start(cfg, shutdown_rx).await?;
+    let addr = running.addr;
+    let token = running.state.session_token().to_string();
+
+    // 1. Inspect and update scheduled scan preferences.
+    let (st, _, body) = send_http(addr, "GET", "/api/schedule", None, None).await?;
+    assert_eq!(st, 200);
+    let sched0: Value = serde_json::from_slice(&body)?;
+    assert_eq!(sched0["schedule"]["enabled"], true);
+    assert_eq!(sched0["schedule"]["frequency"], "daily");
+
+    let sched_upd = br#"{"enabled":true,"frequency":"weekly","hour_utc":5}"#;
+    let (st, _, body) =
+        send_http(addr, "POST", "/api/schedule", Some(&token), Some(sched_upd)).await?;
+    assert_eq!(st, 200);
+    let sched1: Value = serde_json::from_slice(&body)?;
+    assert_eq!(sched1["schedule"]["frequency"], "weekly");
+    assert_eq!(sched1["schedule"]["hour_utc"], 5);
+    assert!(sched1["schedule"]["next_run_at"].is_string());
+
+    // 2. Run scheduled sweep now and verify EICAR isolation.
+    let eicar_file = watched_dir.join("sched_eicar.com");
+    fs::write(&eicar_file, eicar_test_bytes())?;
+    let (st, _, body) = send_http(addr, "POST", "/api/schedule/run", Some(&token), None).await?;
+    assert_eq!(st, 200);
+    let run_json: Value = serde_json::from_slice(&body)?;
+    assert_eq!(run_json["sweep"]["malicious_count"], 1);
+    assert_eq!(run_json["sweep"]["quarantined_count"], 1);
+    assert_eq!(run_json["schedule"]["runs_completed"], 1);
+    assert!(!eicar_file.exists());
+
+    // 3. Create an Ed25519-signed YARA-X bundle and verify invalid-key rejection + live hot-reload.
+    let keypair = av_core::generate_feed_keypair()?;
+    let wrong_keypair = av_core::generate_feed_keypair()?;
+    fs::write(
+        bundle_dir.join("custom_v11.yar"),
+        r#"
+        rule UI_Signed_Update_Rule {
+            meta:
+                severity = "critical"
+                family = "ui_feed_test"
+            strings:
+                $m = "AEGIS_UI_V11_SIGNED_MARKER"
+            condition:
+                $m
+        }
+        "#,
+    )?;
+    let _manifest =
+        av_core::sign_rules_bundle(&bundle_dir, "2026.12.31-v11", &keypair.secret_key_hex)?;
+
+    let bad_req = serde_json::to_vec(&serde_json::json!({
+        "bundle_path": bundle_dir.display().to_string(),
+        "public_key_hex": wrong_keypair.public_key_hex
+    }))?;
+    let (bad_st, _, _) = send_http(
+        addr,
+        "POST",
+        "/api/rules/update",
+        Some(&token),
+        Some(&bad_req),
+    )
+    .await?;
+    assert_eq!(bad_st, 400);
+
+    let ok_req = serde_json::to_vec(&serde_json::json!({
+        "bundle_path": bundle_dir.display().to_string(),
+        "public_key_hex": keypair.public_key_hex
+    }))?;
+    let (ok_st, _, ok_body) = send_http(
+        addr,
+        "POST",
+        "/api/rules/update",
+        Some(&token),
+        Some(&ok_req),
+    )
+    .await?;
+    assert_eq!(ok_st, 200);
+    let ok_json: Value = serde_json::from_slice(&ok_body)?;
+    assert_eq!(ok_json["feed_version"], "2026.12.31-v11");
+    assert_eq!(ok_json["rules_loaded"], 1);
+
+    // Confirm the freshly hot-reloaded rule detects the new marker immediately.
+    let marker_file = tmp.path().join("marker_sample.txt");
+    fs::write(
+        &marker_file,
+        b"payload containing AEGIS_UI_V11_SIGNED_MARKER",
+    )?;
+    let scan_req = serde_json::to_vec(&serde_json::json!({
+        "target": marker_file.display().to_string(),
+        "auto_quarantine": false
+    }))?;
+    let (scan_st, _, scan_body) =
+        send_http(addr, "POST", "/api/scan", Some(&token), Some(&scan_req)).await?;
+    assert_eq!(scan_st, 200);
+    let scan_json: Value = serde_json::from_slice(&scan_body)?;
+    assert_eq!(scan_json["summary"]["malicious_count"], 1);
+
+    let _ = shutdown_tx.send(true);
+    running.handle.await?;
+    Ok(())
+}

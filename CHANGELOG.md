@@ -9,7 +9,19 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 ## [Unreleased]
 
 ### Planned
-- Evolución compatible `1.x` (nuevas reglas comunitarias YARA-X, integraciones SIEM adicionales y optimizaciones continuas de detección).
+- Analizadores Zero-Trust de documentos maliciosos (PDF `/JavaScript`/`/Launch`, macros Office OOXML y accesos directos Windows `.lnk`).
+- Notificaciones nativas del escritorio y arranque automático opcional con la sesión de usuario.
+
+## [1.1.0] - 2026-12-31
+
+### Added
+- **Pack comunitario de firmas YARA-X (`rules/`):** 15 nuevas reglas calibradas (18 reglas totales en 8 archivos) cubriendo ransomware (`ransomware/`), webshells PHP/JSP/ASPX (`webshells/`), cryptominers Stratum/XMRig (`miners/`), persistencia Linux (`persistence/`), reverse shells multi-lenguaje y loaders `memfd` (`trojans/`), y evasión/AMSI-bypass/LOLBins Windows (`windows/`), incluidas también en el instalador WiX v4 `deploy/windows/aegis-edr.wxs`.
+- **Análisis automáticos programados (`av-ui::scheduler` + `av-daemon`):**
+  - Programador ligero en segundo plano en `av-ui` (`daily`, `weekly`, `hourly`, `off`), persistido en `schedule.json` sin alterar el esquema SQLite (`user_version = 2`), con endpoints `GET /api/schedule`, `POST /api/schedule` y `POST /api/schedule/run` y tarjeta sencilla en la pestaña **Ajustes**.
+  - Soporte opcional `scheduled_scan_interval_secs` en `av-daemon` (`aegis.toml` y `aegis-windows.toml`).
+- **Actualización verificada de firmas `Ed25519` desde la UI (`av-ui::updater`):**
+  - Nuevo endpoint `POST /api/rules/update` y formulario en **Opciones avanzadas** para instalar actualizaciones firmadas desde carpeta local o URL remota `https://` con verificación estricta `Ed25519` + `SHA-256`, cuotas de descarga (`2 MiB`, `15 s`), precompilación YARA-X en staging, rollback automático y recarga en caliente sin reiniciar.
+- **Pruebas:** suite ampliada a **79 pruebas automatizadas** validando las 15 nuevas reglas comunitarias con **0% falsos positivos**, persistencia y ejecución del programador de escaneos y actualizaciones de firmas `Ed25519` (incluyendo rechazo de claves inválidas y recarga en vivo).
 
 ## [1.0.0] - 2026-12-31
 
@@ -158,7 +170,8 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 - Endurecimiento en tiempo de compilación en todo el workspace: `unsafe_code = "forbid"`, `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"` y `clippy::panic = "deny"`.
 - Protección contra DoS por asignación de `virtual_size` manipulado en cabeceras `PE` mediante slicing con aritmética segura (`checked_add`).
 
-[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/jeremy-sud/antiviruslab/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.6.0...v1.0.0
 [0.6.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.5.0...v0.6.0
 [0.5.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.4.0...v0.5.0

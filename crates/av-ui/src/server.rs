@@ -40,8 +40,11 @@ impl UiServer {
         let listener = TcpListener::bind(config.bind_addr).await?;
         let addr = listener.local_addr()?;
 
-        // Launch automatic real-time protection immediately when enabled.
+        // Launch automatic real-time protection and background scan scheduler immediately.
         state.protection().apply_runtime(&state)?;
+        let sched_handle = state
+            .scheduler()
+            .spawn_background(Arc::clone(&state), shutdown.clone());
 
         info!(
             url = %format!("http://{addr}"),
@@ -83,6 +86,7 @@ impl UiServer {
                     }
                 }
             }
+            let _ = sched_handle.await;
         });
 
         Ok(RunningUiServer {

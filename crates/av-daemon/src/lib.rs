@@ -97,6 +97,8 @@ pub struct DaemonConfig {
     pub syslog_udp_addr: Option<String>,
     /// Optional loopback HTTP address (e.g., `127.0.0.1:9464`) serving Prometheus `/metrics`.
     pub metrics_bind_addr: Option<String>,
+    /// Optional periodic background sweep interval in seconds across `watch_paths` (e.g., `86400` for daily).
+    pub scheduled_scan_interval_secs: Option<u64>,
 }
 
 impl Default for DaemonConfig {
@@ -120,6 +122,7 @@ impl Default for DaemonConfig {
             siem_ecs_log_path: None,
             syslog_udp_addr: None,
             metrics_bind_addr: None,
+            scheduled_scan_interval_secs: None,
         }
     }
 }
@@ -159,6 +162,13 @@ impl DaemonConfig {
         if self.watch_paths.is_empty() {
             return Err(DaemonError::InvalidConfig(
                 "at least one watch path must be specified".to_string(),
+            ));
+        }
+        if let Some(secs) = self.scheduled_scan_interval_secs
+            && secs == 0
+        {
+            return Err(DaemonError::InvalidConfig(
+                "scheduled_scan_interval_secs must be strictly positive when set".to_string(),
             ));
         }
         if let Some(ref addr) = self.metrics_bind_addr
@@ -465,6 +475,16 @@ impl DaemonService {
             "daemon event loop started"
         );
 
+        let mut scheduled_ticker = self.config.scheduled_scan_interval_secs.map(|secs| {
+            let mut t = tokio::time::interval(Duration::from_secs(secs));
+            t.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            t
+        });
+        if let Some(ref mut t) = scheduled_ticker {
+            // Skip immediate first tick at startup so periodic sweeps fire after one interval.
+            t.tick().await;
+        }
+
         loop {
             tokio::select! {
                 changed = shutdown.changed() => {
@@ -472,6 +492,15 @@ impl DaemonService {
                         info!("daemon received shutdown signal");
                         break;
                     }
+                }
+                _ = async {
+                    if let Some(ref mut ticker) = scheduled_ticker {
+                        ticker.tick().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    self.run_scheduled_sweep().await;
                 }
                 maybe_event = event_rx.recv() => {
                     let Some(event) = maybe_event else {
@@ -523,6 +552,55 @@ impl DaemonService {
         }
 
         Ok(())
+    }
+
+    /// Runs a periodic scheduled directory sweep across `watch_paths`, leveraging `VerdictCache`
+    /// and automatically quarantining malicious detections when `auto_quarantine == true`.
+    ///
+    /// Complexity: $O(\frac{1}{P}\sum |file_i|)$ on blocking workers.
+    pub async fn run_scheduled_sweep(&self) {
+        let engine = match self.engine.read() {
+            Ok(guard) => guard.clone(),
+            Err(_) => return,
+        };
+        let watch_paths = self.config.watch_paths.clone();
+        let quarantine = Arc::clone(&self.quarantine);
+        let auto_q = self.config.auto_quarantine;
+        let metrics = Arc::clone(&self.metrics);
+
+        let sweep_res = tokio::task::spawn_blocking(move || {
+            let mut scanned = 0usize;
+            let mut malicious = 0usize;
+            for root in &watch_paths {
+                let Ok(summary) = engine.scan_directory(root) else {
+                    continue;
+                };
+                scanned += summary.files_scanned;
+                malicious += summary.malicious_count;
+                for report in &summary.reports {
+                    metrics.record_scan(report.verdict);
+                    let _ = quarantine.record_telemetry(report);
+                    if auto_q && report.verdict == Verdict::Malicious {
+                        let path = Path::new(&report.target);
+                        if path.exists()
+                            && quarantine.quarantine_file(path, Some(report), None).is_ok()
+                        {
+                            metrics.quarantined_total.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+            (scanned, malicious)
+        })
+        .await;
+
+        if let Ok((scanned, malicious)) = sweep_res {
+            info!(
+                files_scanned = scanned,
+                malicious_count = malicious,
+                "completed periodic daemon scheduled sweep"
+            );
+        }
     }
 
     fn handle_process_event(&self, event: ProcessEvent) {
@@ -711,6 +789,7 @@ mod tests {
             siem_ecs_log_path: Some(ecs_log.clone()),
             syslog_udp_addr: None,
             metrics_bind_addr: None,
+            scheduled_scan_interval_secs: None,
         };
 
         let service = Arc::new(DaemonService::new(config)?);

@@ -67,3 +67,6 @@ correlation_window_secs = 300
 
 # Optional local loopback Prometheus metrics endpoint (GET /metrics, GET /healthz)
 # metrics_bind_addr = "127.0.0.1:9464"
+
+# Optional periodic scheduled directory sweep interval in seconds (e.g., 86400 = daily)
+# scheduled_scan_interval_secs = 86400

@@ -12,8 +12,10 @@ pub mod api;
 pub mod error;
 pub mod http;
 pub mod protection;
+pub mod scheduler;
 pub mod server;
 pub mod state;
+pub mod updater;
 
 pub use error::{UiError, UiResult};
 pub use http::{HttpRequest, HttpResponse, STRICT_CSP, constant_time_eq, percent_decode};
@@ -21,8 +23,15 @@ pub use protection::{
     DEFAULT_WATCH_POLL_INTERVAL_MS, ProtectionController, ProtectionStatus,
     discover_default_watch_dirs,
 };
+pub use scheduler::{
+    ScanScheduler, ScheduleConfig, ScheduleFrequency, ScheduleStatus, ScheduledSweepSummary,
+    compute_next_run,
+};
 pub use server::{RunningUiServer, UiServer};
 pub use state::{
     DEFAULT_UI_BIND_ADDR, DEFAULT_UI_CACHE_CAPACITY, DEFAULT_UI_MAX_FILE_SIZE, ResourceMetrics,
     RuleFileSummary, UiConfig, UiState, current_process_rss_bytes, default_ui_config,
+};
+pub use updater::{
+    UiRuleUpdateOutcome, apply_local_signed_update, apply_remote_signed_update, validate_feed_url,
 };

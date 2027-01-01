@@ -18,6 +18,12 @@
         <Directory Id="RULESDIR" Name="rules">
           <Directory Id="RULESTESTDIR" Name="test" />
           <Directory Id="RULESSUSPDIR" Name="suspicious" />
+          <Directory Id="RULESRANSOMDIR" Name="ransomware" />
+          <Directory Id="RULESWEBDIR" Name="webshells" />
+          <Directory Id="RULESMINERDIR" Name="miners" />
+          <Directory Id="RULESPERSISTDIR" Name="persistence" />
+          <Directory Id="RULESTROJANDIR" Name="trojans" />
+          <Directory Id="RULESWINDIR" Name="windows" />
         </Directory>
         <Directory Id="QUARANTINEDIR" Name="quarantine" />
       </Directory>
@@ -90,6 +96,24 @@
       </Component>
       <Component Id="CmpGenericRule" Directory="RULESSUSPDIR" Guid="380926F8-E7D5-4833-6A04-67A8B9CADBEC">
         <File Id="GenericYar" Source="$(var.RepoRoot)\rules\suspicious\generic_indicators.yar" KeyPath="yes" />
+      </Component>
+      <Component Id="CmpRansomRule" Directory="RULESRANSOMDIR" Guid="4A193709-F8E6-4944-7B05-78B9CADBEC02">
+        <File Id="RansomYar" Source="$(var.RepoRoot)\rules\ransomware\ransomware_indicators.yar" KeyPath="yes" />
+      </Component>
+      <Component Id="CmpWebshellRule" Directory="RULESWEBDIR" Guid="5B2A481A-09F7-4A55-8C06-89CADBEC0301">
+        <File Id="WebshellYar" Source="$(var.RepoRoot)\rules\webshells\webshell_indicators.yar" KeyPath="yes" />
+      </Component>
+      <Component Id="CmpMinerRule" Directory="RULESMINERDIR" Guid="6C3B592B-1A08-4B66-9D07-9ADBEC040202">
+        <File Id="MinerYar" Source="$(var.RepoRoot)\rules\miners\cryptominer_indicators.yar" KeyPath="yes" />
+      </Component>
+      <Component Id="CmpPersistRule" Directory="RULESPERSISTDIR" Guid="7D4C6A3C-2B19-4C77-AE08-ABEC05030303">
+        <File Id="PersistYar" Source="$(var.RepoRoot)\rules\persistence\linux_persistence.yar" KeyPath="yes" />
+      </Component>
+      <Component Id="CmpTrojanRule" Directory="RULESTROJANDIR" Guid="8E5D7B4D-3C2A-4D88-BF09-BC0604040404">
+        <File Id="TrojanYar" Source="$(var.RepoRoot)\rules\trojans\reverse_shells_and_loaders.yar" KeyPath="yes" />
+      </Component>
+      <Component Id="CmpWinAbuseRule" Directory="RULESWINDIR" Guid="9F6E8C5E-4D3B-4E99-C010-CD0705050505">
+        <File Id="WinAbuseYar" Source="$(var.RepoRoot)\rules\windows\windows_abuse_scripts.yar" KeyPath="yes" />
       </Component>
     </ComponentGroup>
 

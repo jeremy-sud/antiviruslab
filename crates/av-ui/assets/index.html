@@ -202,6 +202,45 @@
         </div>
 
         <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Análisis automático programado</h2>
+              <p class="card-desc">Revisa tus carpetas de forma periódica sin interrumpir tu trabajo.</p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-run-schedule-now">
+              Ejecutar ahora
+            </button>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title">Revisiones periódicas automáticas</div>
+              <div class="setting-desc" id="schedule-status-desc">Calculando próxima revisión…</div>
+            </div>
+            <label class="switch-control">
+              <input type="checkbox" id="setting-schedule-toggle" checked />
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+          <form id="schedule-form" class="inline-form">
+            <select id="schedule-freq-select" class="input input-compact" aria-label="Frecuencia">
+              <option value="daily">Cada día</option>
+              <option value="weekly">Cada semana</option>
+              <option value="hourly">Cada hora</option>
+            </select>
+            <input
+              type="number"
+              id="schedule-hour-input"
+              class="input input-compact"
+              min="0"
+              max="23"
+              value="3"
+              title="Hora aproximada (UTC, 0-23)"
+            />
+            <button type="submit" class="btn btn-secondary btn-sm">Guardar horario</button>
+          </form>
+        </div>
+
+        <div class="card">
           <h2>Carpetas protegidas automáticamente</h2>
           <p class="card-desc">Aegis revisa automáticamente los archivos que se guarden en estas carpetas y las incluye en el Análisis rápido.</p>
           <div class="simple-list" id="watched-folders-list"></div>
@@ -244,6 +283,26 @@
                   Recargar definiciones
                 </button>
               </div>
+              <form id="signed-update-form" class="inline-form">
+                <input
+                  type="text"
+                  id="update-source-input"
+                  class="input grow"
+                  placeholder="URL https:// o carpeta local con manifest.json firmado"
+                  required
+                />
+                <input
+                  type="text"
+                  id="update-pubkey-input"
+                  class="input mono"
+                  placeholder="Clave pública Ed25519 (64 hex)"
+                  required
+                />
+                <button type="submit" class="btn btn-secondary btn-sm" id="btn-apply-signed-update">
+                  Actualizar firmas
+                </button>
+              </form>
+              <p class="card-desc hidden" id="signed-update-result"></p>
             </div>
 
             <div class="adv-section">

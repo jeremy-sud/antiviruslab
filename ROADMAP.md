@@ -17,6 +17,7 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 | **`v0.5.0`** | **Interfaz Local Sencilla y Protección Automática (`av-ui`)** | ✅ Completado | Interfaz web local sencilla y sin tecnicismos (cero Node/Electron), protección automática en tiempo real lista desde el inicio, bajo consumo de RAM (`32 MiB`/caché acotado) y compactación automática de disco. |
 | **`v0.6.0`** | **Soporte multiplataforma Windows y empaquetado** | ✅ Completado | Backend Windows `ETW`/`AMSI` + puente en memoria, servicio nativo Windows SCM + ACLs NTFS equivalentes a `0o600`, empaquetado `.deb`/`.rpm`/musl/`.msi` y releases con `SHA256SUMS` + SLSA provenance. |
 | **`v1.0.0`** | **Release estable de producción (LTS)** | ✅ Completado | Estabilidad API `1.x` (`av-core`/`av-quarantine`), `schema_version` en `av-cli --json`, migraciones SQLite WAL transaccionales, benchmarks reproducibles (`FPR 0.00%`) y auditoría de seguridad completa. |
+| **`v1.1.0`** | **Pack comunitario YARA-X, análisis programados y actualización desde UI** | ✅ Completado | 18 reglas YARA-X comunitarias calibradas (ransomware, webshells, cryptominers, persistencia Linux, reverse shells y evasión Windows con 0% FP), escaneos programados en `av-ui`/`av-daemon` y actualización verificada `Ed25519` de firmas desde la UI. |
 
 ---
 
@@ -105,6 +106,16 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 - [x] Esquema JSON versionado (`schema_version = 1`) en todas las salidas `av-cli --json` y motor transaccional de migraciones automáticas en SQLite WAL (`PRAGMA user_version = 2` + tabla `schema_migrations`, actualización transparente desde `0.x` y rechazo seguro de downgrades).
 - [x] Benchmarks reproducibles de rendimiento ([crates/av-core/examples/benchmark_corpus.rs](crates/av-core/examples/benchmark_corpus.rs) y [docs/BENCHMARKS.md](docs/BENCHMARKS.md): `255.3 MB/s` paralelo frío, `6,164.9 MB/s` en caché, `p99 = 2.21 ms` frío / `2 µs` en caché, `41.9 MiB` RSS pico) y evaluación de corpus limpio/malicioso (`FPR = 0.00%`, `TPR = 100.00%`).
 - [x] Auditoría de seguridad completa del parser binario, extractor de archivos y bóveda criptográfica ([docs/SECURITY_AUDIT.md](docs/SECURITY_AUDIT.md)), corrigiendo y añadiendo regresiones para `AUDIT-001` (TOCTOU atómico `create_new` en restauración), `AUDIT-002` (protección contra path traversal en `vault_filename`), `AUDIT-003` (límite anti-DoS de inundación de directorios en `ZIP`/`TAR`/`7z`) y `AUDIT-004` (ACLs NTFS exclusivas).
+
+---
+
+### `v1.1.0` — Pack comunitario YARA-X, análisis programados y actualización desde UI ✅
+
+**Estado:** Completado (`2026-12-31`, compatible 100% SemVer `1.x`).
+
+- [x] **Pack comunitario de firmas YARA-X calibradas (`rules/`):** 15 nuevas reglas de alta señal (18 en total) cubriendo ransomware (borrado de Shadow Copies y notas de rescate), webshells (PHP/JSP/ASPX), cryptominers (Stratum/XMRig), persistencia Linux (`ld.so.preload`, SSH `authorized_keys`, cron download-exec), reverse shells multi-lenguaje/loaders `memfd` y evasión/LOLBins Windows (`Set-MpPreference`, bypass AMSI, `certutil`/`mshta`/`regsvr32`), validadas con 0% falsos positivos (`community_rules_v11.rs`) e incluidas en el instalador Windows `.msi`.
+- [x] **Análisis automáticos programados (`av-ui::scheduler` + `av-daemon`):** programación ligera persistente (`hourly`, `daily`, `weekly`, `off`) con auto-cuarentena, ejecución bajo demanda (`POST /api/schedule`, `POST /api/schedule/run`), controles sencillos en la pestaña **Ajustes** de la UI y opción `scheduled_scan_interval_secs` en `av-daemon`.
+- [x] **Actualización criptográfica de firmas desde la UI (`av-ui::updater`):** endpoint `POST /api/rules/update` y formulario en **Opciones avanzadas** soportando carpetas locales o feeds remotos `https://` con verificación estricta `Ed25519` + `SHA-256`, límites anti-DoS (`2 MiB`, `15 s`), precompilación en staging, intercambio atómico y recarga en caliente sin reinicio.
 
 ---
 

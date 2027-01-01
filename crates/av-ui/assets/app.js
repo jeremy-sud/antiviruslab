@@ -177,13 +177,21 @@
     const folderCount = p.watched_dirs.length;
     document.getElementById("metric-folders").textContent =
       folderCount === 1 ? "1 carpeta" : `${folderCount} carpetas`;
+    const schedTag =
+      ov.schedule && ov.schedule.enabled
+        ? ov.schedule.frequency === "weekly"
+          ? " · Análisis semanal"
+          : ov.schedule.frequency === "hourly"
+          ? " · Análisis cada hora"
+          : " · Análisis diario"
+        : "";
     document.getElementById("metric-auto-stats").textContent =
       p.threats_blocked_auto > 0
         ? `${p.files_checked_auto} revisados · ${p.threats_blocked_auto} bloqueadas`
         : p.files_checked_auto > 0
-        ? `${p.files_checked_auto} archivos revisados automáticamente`
+        ? `${p.files_checked_auto} revisados automáticamente${schedTag}`
         : p.enabled
-        ? "Vigilando archivos nuevos"
+        ? `Vigilando archivos nuevos${schedTag}`
         : "En pausa";
   }
 
@@ -582,6 +590,19 @@
       document.getElementById("setting-protect-toggle").checked = ov.protection.enabled;
       document.getElementById("setting-quarantine-toggle").checked = ov.protection.auto_quarantine;
 
+      if (ov.schedule) {
+        const sc = ov.schedule;
+        document.getElementById("setting-schedule-toggle").checked = sc.enabled;
+        if (sc.frequency !== "off") {
+          document.getElementById("schedule-freq-select").value = sc.frequency;
+        }
+        document.getElementById("schedule-hour-input").value = String(sc.hour_utc);
+        const desc = sc.enabled && sc.next_run_at
+          ? `Próxima revisión: ${formatDate(sc.next_run_at)}${sc.last_run_at ? ` · Última: ${formatDate(sc.last_run_at)}` : ""}`
+          : "Revisiones periódicas desactivadas.";
+        document.getElementById("schedule-status-desc").textContent = desc;
+      }
+
       const folderList = document.getElementById("watched-folders-list");
       clearEl(folderList);
       if (!ov.protection.watched_dirs.length) {
@@ -734,6 +755,84 @@
       loadSettings();
     } catch (err) {
       toast(`Error recargando definiciones: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("setting-schedule-toggle").addEventListener("change", async (e) => {
+    try {
+      const freq = document.getElementById("schedule-freq-select").value;
+      await api("POST", "/api/schedule", {
+        enabled: e.target.checked,
+        frequency: e.target.checked ? freq : "off",
+      });
+      toast(
+        e.target.checked ? "Análisis automático programado activado" : "Análisis programado pausado",
+        "info"
+      );
+      loadSettings();
+    } catch (err) {
+      toast(`No se pudo actualizar la programación: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("schedule-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const frequency = document.getElementById("schedule-freq-select").value;
+      const hourUtc = parseInt(document.getElementById("schedule-hour-input").value, 10);
+      await api("POST", "/api/schedule", {
+        enabled: true,
+        frequency,
+        hour_utc: Number.isNaN(hourUtc) ? 3 : hourUtc,
+      });
+      toast("Horario de análisis automático guardado", "success");
+      loadSettings();
+    } catch (err) {
+      toast(`No se pudo guardar el horario: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("btn-run-schedule-now").addEventListener("click", async () => {
+    const btn = document.getElementById("btn-run-schedule-now");
+    btn.disabled = true;
+    btn.textContent = "Revisando…";
+    try {
+      const res = await api("POST", "/api/schedule/run", {});
+      toast(res.sweep.message, res.sweep.malicious_count > 0 ? "error" : "success");
+      loadSettings();
+    } catch (err) {
+      toast(`Error en análisis programado: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Ejecutar ahora";
+    }
+  });
+
+  document.getElementById("signed-update-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const source = document.getElementById("update-source-input").value.trim();
+    const pubkey = document.getElementById("update-pubkey-input").value.trim();
+    const resultEl = document.getElementById("signed-update-result");
+    const btn = document.getElementById("btn-apply-signed-update");
+    btn.disabled = true;
+    btn.textContent = "Verificando…";
+    try {
+      const body =
+        source.startsWith("https://") || source.startsWith("http://")
+          ? { feed_url: source, public_key_hex: pubkey }
+          : { bundle_path: source, public_key_hex: pubkey };
+      const res = await api("POST", "/api/rules/update", body);
+      resultEl.textContent = `Firmas actualizadas a ${res.feed_version} (${res.rules_loaded} reglas activas).`;
+      resultEl.classList.remove("hidden");
+      toast(`Firmas actualizadas (${res.feed_version})`, "success");
+      loadSettings();
+    } catch (err) {
+      resultEl.textContent = `Actualización rechazada: ${err.message}`;
+      resultEl.classList.remove("hidden");
+      toast(`Error actualizando firmas: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Actualizar firmas";
     }
   });
 

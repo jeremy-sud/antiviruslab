@@ -16,7 +16,9 @@ use tracing::warn;
 
 use crate::http::{HttpRequest, HttpResponse, constant_time_eq};
 use crate::protection::discover_default_watch_dirs;
+use crate::scheduler::ScheduleFrequency;
 use crate::state::UiState;
+use crate::updater::{apply_local_signed_update, apply_remote_signed_update};
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 const STYLES_CSS: &str = include_str!("../assets/styles.css");
@@ -83,6 +85,20 @@ struct ProtectionUpdateRequest {
 struct ProtectionFolderRequest {
     action: String,
     path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ScheduleUpdateRequest {
+    enabled: Option<bool>,
+    frequency: Option<ScheduleFrequency>,
+    hour_utc: Option<u8>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RulesSignedUpdateRequest {
+    public_key_hex: String,
+    bundle_path: Option<String>,
+    feed_url: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,9 +177,13 @@ pub async fn handle_request(state: Arc<UiState>, req: HttpRequest) -> HttpRespon
         ("POST", "/api/protection/folders") => handle_protection_folder(state, req).await,
         ("POST", "/api/scan") => handle_scan(state, req).await,
         ("POST", "/api/scan/quick") => handle_quick_scan(state).await,
+        ("GET", "/api/schedule") => handle_schedule_get(state).await,
+        ("POST", "/api/schedule") => handle_schedule_update(state, req).await,
+        ("POST", "/api/schedule/run") => handle_schedule_run_now(state).await,
         ("POST", "/api/maintenance/compact") => handle_maintenance_compact(state, req).await,
         ("GET", "/api/rules") => handle_list_rules(state).await,
         ("POST", "/api/rules/reload") => handle_reload_rules(state).await,
+        ("POST", "/api/rules/update") => handle_rules_signed_update(state, req).await,
         ("GET", "/api/quarantine") => handle_quarantine_list(state, req).await,
         ("POST", "/api/quarantine/file") => handle_quarantine_file(state, req).await,
         ("GET", "/api/hashes") => handle_hashes_list(state, req).await,
@@ -266,6 +286,7 @@ async fn handle_overview(state: Arc<UiState>) -> HttpResponse {
 
         let cache_stats = state.cache().stats();
         let protection = state.protection().status().map_err(|e| e.to_string())?;
+        let schedule = state.scheduler().status().map_err(|e| e.to_string())?;
         let resources = state.resource_metrics();
 
         Ok(serde_json::json!({
@@ -275,6 +296,7 @@ async fn handle_overview(state: Arc<UiState>) -> HttpResponse {
             "rules_loaded": engine.yara_rule_count(),
             "sqlite_journal_mode": journal_mode,
             "protection": protection,
+            "schedule": schedule,
             "resources": resources,
             "quarantine": {
                 "active": active_quarantine,
@@ -589,6 +611,97 @@ async fn handle_reload_rules(state: Arc<UiState>) -> HttpResponse {
             "cache_generation": cache_generation,
             "reloaded_at": Utc::now().to_rfc3339(),
         }))
+    })
+    .await;
+    map_blocking_json(res)
+}
+
+async fn handle_schedule_get(state: Arc<UiState>) -> HttpResponse {
+    match state.scheduler().status() {
+        Ok(schedule) => HttpResponse::ok_json(&serde_json::json!({ "schedule": schedule })),
+        Err(err) => HttpResponse::error_json(500, "Internal Server Error", &err.to_string()),
+    }
+}
+
+async fn handle_schedule_update(state: Arc<UiState>, req: HttpRequest) -> HttpResponse {
+    let payload: ScheduleUpdateRequest = match serde_json::from_slice(&req.body) {
+        Ok(p) => p,
+        Err(err) => {
+            return HttpResponse::error_json(400, "Bad Request", &format!("invalid JSON: {err}"));
+        }
+    };
+    match state
+        .scheduler()
+        .update(payload.enabled, payload.frequency, payload.hour_utc)
+    {
+        Ok(schedule) => HttpResponse::ok_json(&serde_json::json!({ "schedule": schedule })),
+        Err(err) => HttpResponse::error_json(400, "Bad Request", &err.to_string()),
+    }
+}
+
+async fn handle_schedule_run_now(state: Arc<UiState>) -> HttpResponse {
+    let res = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let sweep = state
+            .scheduler()
+            .execute_sweep_blocking(&state)
+            .map_err(|e| e.to_string())?;
+        let schedule = state.scheduler().status().map_err(|e| e.to_string())?;
+        Ok(serde_json::json!({
+            "sweep": sweep,
+            "schedule": schedule,
+        }))
+    })
+    .await;
+    map_blocking_json(res)
+}
+
+async fn handle_rules_signed_update(state: Arc<UiState>, req: HttpRequest) -> HttpResponse {
+    let payload: RulesSignedUpdateRequest = match serde_json::from_slice(&req.body) {
+        Ok(p) => p,
+        Err(err) => {
+            return HttpResponse::error_json(400, "Bad Request", &format!("invalid JSON: {err}"));
+        }
+    };
+    let pub_key = payload.public_key_hex.trim().to_string();
+    if pub_key.is_empty() {
+        return HttpResponse::error_json(
+            400,
+            "Bad Request",
+            "public_key_hex (clave pública Ed25519) es obligatoria",
+        );
+    }
+
+    let bundle_path = payload
+        .bundle_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let feed_url = payload
+        .feed_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+
+    if bundle_path.is_none() && feed_url.is_none() {
+        return HttpResponse::error_json(
+            400,
+            "Bad Request",
+            "indica bundle_path (carpeta local) o feed_url (URL https://)",
+        );
+    }
+
+    let res = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let outcome = if let Some(ref local_dir) = bundle_path {
+            apply_local_signed_update(&state, local_dir, &pub_key)
+        } else if let Some(ref url) = feed_url {
+            apply_remote_signed_update(&state, url, &pub_key)
+        } else {
+            return Err("fuente de actualización no especificada".to_string());
+        }
+        .map_err(|e| e.to_string())?;
+        serde_json::to_value(outcome).map_err(|e| e.to_string())
     })
     .await;
     map_blocking_json(res)

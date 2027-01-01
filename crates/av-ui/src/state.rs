@@ -14,6 +14,7 @@ use crate::error::{UiError, UiResult};
 use crate::protection::{
     DEFAULT_WATCH_POLL_INTERVAL_MS, ProtectionController, discover_default_watch_dirs,
 };
+use crate::scheduler::ScanScheduler;
 
 /// Default loopback bind address for the local Aegis interface.
 pub const DEFAULT_UI_BIND_ADDR: &str = "127.0.0.1:8787";
@@ -99,13 +100,15 @@ pub struct UiState {
     cache: Arc<VerdictCache>,
     quarantine: Arc<QuarantineManager>,
     protection: Arc<ProtectionController>,
+    scheduler: Arc<ScanScheduler>,
     session_token: String,
 }
 
 impl UiState {
     /// Initializes [`UiState`], generating a 256-bit CSPRNG anti-CSRF session token,
     /// compiling YARA-X rules, opening SQLite WAL quarantine storage, and wiring Layer 1
-    /// reputation, trusted signers, bounded [`VerdictCache`], and [`ProtectionController`].
+    /// reputation, trusted signers, bounded [`VerdictCache`], [`ProtectionController`],
+    /// and [`ScanScheduler`].
     ///
     /// Complexity: $O(R)$ where $R$ is total rule source bytes compiled.
     pub fn new(config: UiConfig) -> UiResult<Self> {
@@ -120,6 +123,7 @@ impl UiState {
             config.poll_interval_ms,
             config.watch_dirs.clone(),
         ));
+        let scheduler = Arc::new(ScanScheduler::new(&config.quarantine_dir));
 
         info!(
             bind_addr = %config.bind_addr,
@@ -137,6 +141,7 @@ impl UiState {
             cache,
             quarantine,
             protection,
+            scheduler,
             session_token,
         })
     }
@@ -174,6 +179,13 @@ impl UiState {
     /// Complexity: $O(1)$ time and space.
     pub fn protection(&self) -> Arc<ProtectionController> {
         Arc::clone(&self.protection)
+    }
+
+    /// Returns a shared handle to the automatic [`ScanScheduler`].
+    ///
+    /// Complexity: $O(1)$ time and space.
+    pub fn scheduler(&self) -> Arc<ScanScheduler> {
+        Arc::clone(&self.scheduler)
     }
 
     /// Collects live RAM (RSS) and on-disk vault size metrics.

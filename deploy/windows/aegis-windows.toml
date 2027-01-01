@@ -38,3 +38,5 @@ correlation_window_secs = 300
 # Exportación SIEM opcional (ECS 8.11 NDJSON y Prometheus loopback)
 # siem_ecs_log_path = "C:\\ProgramData\\AegisEDR\\logs\\ecs-alerts.ndjson"
 # metrics_bind_addr = "127.0.0.1:9464"
+# Barrido automático periódico en segundos (ej. 86400 = cada 24 horas)
+# scheduled_scan_interval_secs = 86400
