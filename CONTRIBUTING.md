@@ -55,12 +55,11 @@ Si tu cambio agrega una característica visible o corrige un error relevante, a�
 
 ---
 
-## 5. Contribución de reglas YARA-X (`rules/`)
+## 5. Contribución de reglas YARA-X (`rules/`) e interfaz (`av-ui`)
 
-- Ubica cada regla en `rules/<familia>/<nombre>.yar`.
-- Incluye siempre el bloque `meta` con `description`, `family` y `severity` (`low`, `medium`, `high`, `critical`).
-- Evita expresiones regulares con backtracking catastrófico.
-- Valida compilación y ausencia de falsos positivos ejecutando `cargo test --workspace` y `cargo run -p av-cli -- diagnose --json`.
+- **Reglas YARA-X:** sigue la guía detallada en [docs/WRITING_RULES.md](docs/WRITING_RULES.md) (estructura `rules/<familia>/<nombre>.yar`, metadatos obligatorios, `filesize` bounds, pruebas 0% falsos positivos y firmado `Ed25519`).
+- **Interfaz de usuario (`av-ui`):** todo cambio visual o nuevo modo debe respetar [docs/UI_DESIGN_PRINCIPLES.md](docs/UI_DESIGN_PRINCIPLES.md) (cero jerga en pantalla principal, divulgación progresiva, cero `innerHTML` y compatibilidad estricta con CSP).
+- Valida siempre ejecutando `cargo test --workspace` y `cargo run -p av-cli -- diagnose --json`.
 
 ---
 

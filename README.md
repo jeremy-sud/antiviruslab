@@ -7,6 +7,8 @@
 
 **Aegis EDR (AntivirusLab)** es un motor Antivirus y EDR **100% libre y de código abierto** bajo licencia **Apache 2.0**, escrito íntegramente en **Rust (Edition 2024)** con enfoque *Zero-Trust Parsing*, seguridad de memoria (`unsafe_code = "forbid"`), alta velocidad paralela y cero dependencias propietarias.
 
+> ¿Curiosidad por cómo y por qué nació este antivirus? Lee nuestra historia y manifiesto en [**docs/STORY.md**](docs/STORY.md), o empieza directamente con la [**Guía de Usuario**](docs/USER_GUIDE.md).
+
 Diseñado con prioridad en **Linux** y arquitectura modular extensible a **Windows**, Aegis combina firmas nativas `yara-x`, análisis criptográfico y de entropía en una sola pasada, inspección estructural de binarios `ELF`/`PE`/`Mach-O`, descompresión recursiva protegida contra *zip bombs*, bóveda de cuarentena cifrada con `ChaCha20-Poly1305` y catálogo local persistente en SQLite modo `WAL`.
 
 ---
@@ -301,8 +303,8 @@ ssh -L 8787:127.0.0.1:8787 usuario@servidor-linux
 
 ```bash
 # En Linux — construir paquete reproducible .deb o .rpm tras `cargo build --release`:
-bash packaging/linux/build-deb.sh 0.6.0 target/release dist
-bash packaging/linux/build-rpm.sh 0.6.0 target/release dist
+bash packaging/linux/build-deb.sh 1.1.0 target/release dist
+bash packaging/linux/build-rpm.sh 1.1.0 target/release dist
 ```
 
 Los artefactos multiplataforma (`.tar.gz` GNU y `musl` estático, `.deb`, `.rpm`, `.zip` Windows y `.msi` WiX v4) se generan automáticamente en GitHub Releases con `SHA256SUMS.txt` y provenance SLSA.
@@ -331,17 +333,25 @@ rule Example_Suspicious_Pattern
 
 ---
 
-## Documentación adicional
+## Centro de Documentación
 
-- [**ROADMAP.md**](ROADMAP.md) — Hoja de ruta técnica por versiones (`v0.1.0` → `v1.0.0` LTS).
-- [**CHANGELOG.md**](CHANGELOG.md) — Historial de cambios en formato *Keep a Changelog*.
-- [**docs/ARCHITECTURE.md**](docs/ARCHITECTURE.md) — Arquitectura interna, modelo de scoring, esquema SQLite y criptografía AEAD.
+### Para usuarios y comunidad
+- [**docs/STORY.md**](docs/STORY.md) — **Historia y Manifiesto:** cómo y por qué nació Aegis EDR / AntivirusLab y sus 5 pilares.
+- [**docs/USER_GUIDE.md**](docs/USER_GUIDE.md) — **Guía de Usuario (sin tecnicismos):** instalación, escudo, cuarentena, análisis programados y prueba segura EICAR.
+- [**docs/FAQ.md**](docs/FAQ.md) — **Preguntas Frecuentes:** privacidad local, uso de RAM, falsos positivos y solución de problemas.
+- [**ROADMAP.md**](ROADMAP.md) — **Hoja de ruta completa (`v0.1.0` → `v2.0.0`):** nuevos modos inteligentes, escudo de documentos, Anti-Ransomware, protección web local y ecosistema WASM.
+
+### Para desarrolladores, analistas y auditores
+- [**docs/ARCHITECTURE.md**](docs/ARCHITECTURE.md) — Arquitectura interna de 4 capas, scoring, SQLite WAL, criptografía AEAD y seguridad de `av-ui`.
+- [**docs/UI_DESIGN_PRINCIPLES.md**](docs/UI_DESIGN_PRINCIPLES.md) — Principios de diseño UX para mantener la interfaz sencilla, rápida y segura.
+- [**docs/WRITING_RULES.md**](docs/WRITING_RULES.md) — Cómo crear, probar (0% falsos positivos) y firmar feeds comunitarios de reglas YARA-X con `Ed25519`.
 - [**docs/API_STABILITY.md**](docs/API_STABILITY.md) — Garantías SemVer `1.x`, esquema JSON `schema_version = 1` y migraciones SQLite WAL.
-- [**docs/BENCHMARKS.md**](docs/BENCHMARKS.md) — Benchmarks reproducibles (MB/s, p99, RSS) y evaluación de tasa de falsos positivos (`0.00%`).
-- [**docs/SECURITY_AUDIT.md**](docs/SECURITY_AUDIT.md) — Informe de auditoría de seguridad pre-LTS y remediaciones verificadas.
+- [**docs/BENCHMARKS.md**](docs/BENCHMARKS.md) — Benchmarks reproducibles (MB/s, latencia p99, RSS) y evaluación sobre corpus limpio/malicioso (`FPR = 0.00%`).
+- [**docs/SECURITY_AUDIT.md**](docs/SECURITY_AUDIT.md) — Informe de auditoría de seguridad pre-LTS y hallazgos remediados.
 - [**docs/VERSIONING.md**](docs/VERSIONING.md) — Política de Semantic Versioning 2.0.0, Conventional Commits y flujo de releases.
-- [**SECURITY.md**](SECURITY.md) — Política de seguridad, modelo de amenazas y reporte responsable de vulnerabilidades.
-- [**CONTRIBUTING.md**](CONTRIBUTING.md) — Guía para contribuir con código y reglas YARA-X.
+- [**CHANGELOG.md**](CHANGELOG.md) — Historial completo de versiones (*Keep a Changelog*).
+- [**SECURITY.md**](SECURITY.md) — Política de seguridad y reporte responsable de vulnerabilidades.
+- [**CONTRIBUTING.md**](CONTRIBUTING.md) — Guía para contribuir con código, interfaz y reglas YARA-X.
 - [**AGENTS.md**](AGENTS.md) — Especificación arquitectónica y reglas de ingeniería del proyecto.
 
 ---
