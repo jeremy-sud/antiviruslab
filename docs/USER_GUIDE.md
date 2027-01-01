@@ -41,6 +41,8 @@ Es el centro de control diario. Aquí ves de inmediato:
 - **Estado del escudo:**
   - **Verde (*Tu equipo está protegido*):** la protección automática vigila tus archivos nuevos en segundo plano.
   - **Ámbar (*La protección automática está pausada*):** activa el interruptor superior derecho cuando quieras reanudarla.
+- **Modos en 1 clic:** debajo del escudo puedes cambiar en cualquier momento entre **Equilibrado** (uso diario ligero), **Modo Juego** (sin avisos ni interrupciones), **Estricto** (máxima protección) y **Ahorro Batería** (ideal para portátiles).
+- **Pausar 15 min:** si necesitas pausar un momento, pulsa *Pausar 15 min* y Aegis se reactivará automáticamente al terminar.
 - **Análisis rápido (1 clic):** revisa automáticamente tus carpetas vigiladas (por ejemplo `Descargas` y `Escritorio`) y aísla cualquier amenaza encontrada.
 - **Analizar carpeta o archivo:** te permite revisar una ruta concreta cuando descargas algo puntual.
 - **Indicadores de consumo ligero:** muestra en vivo cuánta **memoria RAM** y **espacio en disco** está usando Aegis, junto con el resumen de actividad reciente.
@@ -55,6 +57,8 @@ Muestra en lenguaje claro los últimos archivos revisados (*Seguro*, *Sospechoso
 
 ### 4. Ajustes
 Controles sencillos para personalizar cómo trabaja Aegis:
+- **Comprobar que el antivirus funciona:** pulsa **Comprobar ahora** para ejecutar 11 pruebas internas seguras en milisegundos (detección EICAR, cero falsos positivos, cifrado, anti-zip-bomb y base de datos) sin tocar tus archivos.
+- **Apariencia y escritorio:** elige **Tema (Automático / Oscuro / Claro)**, **Idioma (Español / English)**, activa notificaciones discretas de escritorio o el inicio automático con tu sesión.
 - **Protección en tiempo real:** activar o pausar la vigilancia automática.
 - **Aislar amenazas automáticamente:** recomendado mantenerlo activado para actuar al instante sin interrumpirte.
 - **Análisis automático programado:** elige si quieres una revisión periódica (*Cada día*, *Cada semana* o *Cada hora*) y ejecútala cuando quieras con **Ejecutar ahora**.

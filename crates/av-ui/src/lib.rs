@@ -9,16 +9,27 @@
 //! - Hardened browser headers (`CSP script-src 'self'`, `X-Frame-Options: DENY`, `nosniff`).
 
 pub mod api;
+pub mod desktop;
 pub mod error;
 pub mod http;
+pub mod modes;
 pub mod protection;
 pub mod scheduler;
 pub mod server;
 pub mod state;
 pub mod updater;
 
+pub use desktop::{
+    LINUX_AUTOSTART_FILENAME, WINDOWS_AUTOSTART_REG_VALUE, apply_session_autostart,
+    apply_xdg_autostart_in_dir, build_windows_autostart_reg_args, render_xdg_autostart_desktop,
+    send_desktop_notification,
+};
 pub use error::{UiError, UiResult};
 pub use http::{HttpRequest, HttpResponse, STRICT_CSP, constant_time_eq, percent_decode};
+pub use modes::{
+    ModeProfile, PowerStatus, PreferencesPatch, PreferencesStore, ProtectionMode, UiLanguage,
+    UiPreferences, UiTheme, detect_linux_power_supply, detect_power_status,
+};
 pub use protection::{
     DEFAULT_WATCH_POLL_INTERVAL_MS, ProtectionController, ProtectionStatus,
     discover_default_watch_dirs,

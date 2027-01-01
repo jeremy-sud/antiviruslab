@@ -761,3 +761,117 @@ async fn scheduled_scans_and_ed25519_signed_rule_updates_from_ui() -> TestResult
     running.handle.await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn protection_modes_timed_pause_preferences_and_live_selftest() -> TestResult {
+    let tmp = tempdir()?;
+    let vault_dir = tmp.path().join("vault");
+    let watched_dir = tmp.path().join("watched");
+    fs::create_dir_all(&watched_dir)?;
+
+    let cfg = test_ui_config(
+        SocketAddr::from(([127, 0, 0, 1], 0)),
+        vault_dir,
+        vec![watched_dir],
+        true,
+    );
+
+    let (shutdown_tx, shutdown_rx) = watch::channel(false);
+    let running = UiServer::start(cfg, shutdown_rx).await?;
+    let addr = running.addr;
+    let token = running.state.session_token().to_string();
+
+    // 1. Default overview includes preferences and power status.
+    let (st, _, body) = send_http(addr, "GET", "/api/overview", None, None).await?;
+    assert_eq!(st, 200);
+    let ov: Value = serde_json::from_slice(&body)?;
+    assert_eq!(ov["preferences"]["mode"], "balanced");
+    assert_eq!(ov["preferences"]["theme"], "system");
+    assert_eq!(ov["preferences"]["language"], "es");
+
+    // 2. Switch to Strict mode -> engine file limit expands to 100 MiB & malicious threshold 55.
+    let strict_req = br#"{"mode":"strict"}"#;
+    let (st, _, body) = send_http(
+        addr,
+        "POST",
+        "/api/preferences",
+        Some(&token),
+        Some(strict_req),
+    )
+    .await?;
+    assert_eq!(st, 200);
+    let strict_json: Value = serde_json::from_slice(&body)?;
+    assert_eq!(strict_json["preferences"]["mode"], "strict");
+    assert_eq!(strict_json["mode_changed"], true);
+    assert_eq!(
+        strict_json["mode_profile"]["max_file_size_bytes"],
+        100 * 1024 * 1024
+    );
+    assert_eq!(strict_json["mode_profile"]["malicious_threshold"], 55);
+
+    // 3. Switch to Gaming mode + light theme + English + onboarding complete.
+    let gaming_req =
+        br#"{"mode":"gaming","theme":"light","language":"en","onboarding_completed":true}"#;
+    let (st, _, body) = send_http(
+        addr,
+        "POST",
+        "/api/preferences",
+        Some(&token),
+        Some(gaming_req),
+    )
+    .await?;
+    assert_eq!(st, 200);
+    let gaming_json: Value = serde_json::from_slice(&body)?;
+    assert_eq!(gaming_json["mode_profile"]["suppress_notifications"], true);
+    assert_eq!(gaming_json["mode_profile"]["defer_scheduled_scans"], true);
+    assert_eq!(gaming_json["preferences"]["theme"], "light");
+    assert_eq!(gaming_json["preferences"]["language"], "en");
+
+    // 4. Timed 15-minute pause sets paused_until, and manual resume clears it.
+    let pause_req = br#"{"minutes":15}"#;
+    let (st, _, body) = send_http(
+        addr,
+        "POST",
+        "/api/protection/pause",
+        Some(&token),
+        Some(pause_req),
+    )
+    .await?;
+    assert_eq!(st, 200);
+    let pause_json: Value = serde_json::from_slice(&body)?;
+    assert_eq!(pause_json["protection"]["enabled"], false);
+    assert!(pause_json["protection"]["paused_until"].is_string());
+
+    let resume_req = br#"{"enabled":true}"#;
+    let (st, _, body) = send_http(
+        addr,
+        "POST",
+        "/api/protection",
+        Some(&token),
+        Some(resume_req),
+    )
+    .await?;
+    assert_eq!(st, 200);
+    let resume_json: Value = serde_json::from_slice(&body)?;
+    assert_eq!(resume_json["protection"]["enabled"], true);
+    assert!(resume_json["protection"]["paused_until"].is_null());
+
+    // 5. Run live 11-check self-diagnostic suite from UI endpoint.
+    let (st, _, body) = send_http(
+        addr,
+        "POST",
+        "/api/diagnostics/selftest",
+        Some(&token),
+        None,
+    )
+    .await?;
+    assert_eq!(st, 200);
+    let diag: Value = serde_json::from_slice(&body)?;
+    assert_eq!(diag["passed"], true);
+    assert_eq!(diag["checks_passed"], 11);
+    assert_eq!(diag["checks_total"], 11);
+
+    let _ = shutdown_tx.send(true);
+    running.handle.await?;
+    Ok(())
+}

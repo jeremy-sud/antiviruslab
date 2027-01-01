@@ -14,12 +14,13 @@ use av_monitor::{
     FanotifyMode, MonitorBackendKind, MonitorEventKind, MonitorPreference, WatchConfig,
     select_monitor,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
+use crate::desktop::send_desktop_notification;
 use crate::error::{UiError, UiResult};
 use crate::state::UiState;
 
@@ -54,6 +55,8 @@ pub struct ProtectionStatus {
     pub last_check_at: Option<String>,
     /// Friendly Spanish summary of the most recent protection action.
     pub last_event_summary: Option<String>,
+    /// Optional RFC 3339 UTC timestamp when a temporary pause will auto-resume protection.
+    pub paused_until: Option<String>,
 }
 
 /// Manages the lifecycle of the live `av-monitor` background protection loop.
@@ -71,6 +74,7 @@ struct ProtectionInner {
     threats_blocked_auto: u64,
     last_check_at: Option<String>,
     last_event_summary: Option<String>,
+    paused_until: Option<DateTime<Utc>>,
     active_stop: Option<watch::Sender<bool>>,
     active_task: Option<JoinHandle<()>>,
 }
@@ -104,6 +108,7 @@ impl ProtectionController {
                 threats_blocked_auto: 0,
                 last_check_at: None,
                 last_event_summary: None,
+                paused_until: None,
                 active_stop: None,
                 active_task: None,
             }),
@@ -265,9 +270,10 @@ impl ProtectionController {
         {
             let mut guard = self.inner.lock().map_err(|_| UiError::LockPoisoned)?;
             if let Some(en) = enabled
-                && guard.enabled != en
+                && (guard.enabled != en || guard.paused_until.is_some())
             {
                 guard.enabled = en;
+                guard.paused_until = None;
                 restart_needed = true;
             }
             if let Some(aq) = auto_quarantine {
@@ -278,6 +284,70 @@ impl ProtectionController {
             }
         }
         self.apply_runtime(state)
+    }
+
+    /// Temporarily pauses automatic real-time protection for `minutes` (`1..=240`) and
+    /// schedules guaranteed automatic reactivation when the pause window expires.
+    ///
+    /// Complexity: $O(1)$ time and space.
+    pub fn pause_for_minutes(
+        &self,
+        state: &Arc<UiState>,
+        minutes: u64,
+    ) -> UiResult<ProtectionStatus> {
+        let clamped = minutes.clamp(1, 240);
+        let resume_at = Utc::now() + chrono::Duration::minutes(clamped as i64);
+        {
+            let mut guard = self.inner.lock().map_err(|_| UiError::LockPoisoned)?;
+            guard.enabled = false;
+            guard.paused_until = Some(resume_at);
+        }
+        info!(minutes = clamped, resume_at = %resume_at, "real-time protection temporarily paused");
+        self.apply_runtime(state)
+    }
+
+    /// Re-enables automatic protection immediately if a timed pause window has expired.
+    ///
+    /// Complexity: $O(1)$ check; restarts monitor only when transitioning from paused to active.
+    pub fn check_auto_resume(&self, state: &Arc<UiState>) -> UiResult<bool> {
+        let should_resume = {
+            let mut guard = self.inner.lock().map_err(|_| UiError::LockPoisoned)?;
+            if let Some(until) = guard.paused_until
+                && Utc::now() >= until
+            {
+                guard.paused_until = None;
+                guard.enabled = true;
+                true
+            } else {
+                false
+            }
+        };
+        if should_resume {
+            info!("timed pause expired; automatically resuming real-time protection");
+            let _ = self.apply_runtime(state)?;
+        }
+        Ok(should_resume)
+    }
+
+    /// Updates the watcher polling fallback interval (e.g., when switching protection modes)
+    /// and restarts the active monitor cleanly if running.
+    ///
+    /// Complexity: $O(|watched\_dirs|)$ watcher restart when active.
+    pub fn apply_poll_interval(
+        &self,
+        state: &Arc<UiState>,
+        poll_interval_ms: u64,
+    ) -> UiResult<ProtectionStatus> {
+        let should_restart = {
+            let mut guard = self.inner.lock().map_err(|_| UiError::LockPoisoned)?;
+            guard.poll_interval_ms = poll_interval_ms.max(100);
+            guard.enabled
+        };
+        if should_restart {
+            self.apply_runtime(state)
+        } else {
+            self.status()
+        }
     }
 
     /// Adds a directory to automatic real-time protection and restarts the watcher.
@@ -380,6 +450,12 @@ fn process_realtime_file(state: &UiState, path: &Path) {
                 blocked_msg = Some(format!(
                     "Amenaza bloqueada y aislada automáticamente: {name}"
                 ));
+                if state.preferences().should_notify() {
+                    send_desktop_notification(
+                        "Aegis Antivirus — Amenaza bloqueada",
+                        &format!("Se aisló automáticamente '{name}' en Cuarentena."),
+                    );
+                }
             }
             Err(err) => {
                 warn!(path = %path.display(), error = %err, "automatic quarantine failed");
@@ -391,6 +467,12 @@ fn process_realtime_file(state: &UiState, path: &Path) {
             .and_then(|n| n.to_str())
             .unwrap_or(&report.target);
         blocked_msg = Some(format!("Amenaza detectada en tiempo real: {name}"));
+        if state.preferences().should_notify() {
+            send_desktop_notification(
+                "Aegis Antivirus — Amenaza detectada",
+                &format!("Se detectó un archivo peligroso: '{name}'."),
+            );
+        }
     }
 
     let checked = state.protection().record_auto_event(blocked_msg);
@@ -422,6 +504,7 @@ fn snapshot_locked(guard: &ProtectionInner) -> ProtectionStatus {
         threats_blocked_auto: guard.threats_blocked_auto,
         last_check_at: guard.last_check_at.clone(),
         last_event_summary: guard.last_event_summary.clone(),
+        paused_until: guard.paused_until.map(|t| t.to_rfc3339()),
     }
 }
 

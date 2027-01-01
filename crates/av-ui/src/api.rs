@@ -8,13 +8,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use av_core::Verdict;
+use av_core::{DiagnosticCheck, SelfTestReport, Verdict, run_core_self_checks};
 use av_quarantine::validate_reputation_fields;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
+use crate::desktop::apply_session_autostart;
 use crate::http::{HttpRequest, HttpResponse, constant_time_eq};
+use crate::modes::{PreferencesPatch, detect_power_status};
 use crate::protection::discover_default_watch_dirs;
 use crate::scheduler::ScheduleFrequency;
 use crate::state::UiState;
@@ -85,6 +87,16 @@ struct ProtectionUpdateRequest {
 struct ProtectionFolderRequest {
     action: String,
     path: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct PauseProtectionRequest {
+    #[serde(default = "default_pause_minutes")]
+    minutes: u64,
+}
+
+fn default_pause_minutes() -> u64 {
+    15
 }
 
 #[derive(Debug, Deserialize)]
@@ -173,8 +185,12 @@ pub async fn handle_request(state: Arc<UiState>, req: HttpRequest) -> HttpRespon
 
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/overview") => handle_overview(state).await,
+        ("GET", "/api/preferences") => handle_preferences_get(state).await,
+        ("POST", "/api/preferences") => handle_preferences_update(state, req).await,
         ("POST", "/api/protection") => handle_protection_update(state, req).await,
+        ("POST", "/api/protection/pause") => handle_protection_pause(state, req).await,
         ("POST", "/api/protection/folders") => handle_protection_folder(state, req).await,
+        ("POST", "/api/diagnostics/selftest") => handle_diagnostics_selftest(state).await,
         ("POST", "/api/scan") => handle_scan(state, req).await,
         ("POST", "/api/scan/quick") => handle_quick_scan(state).await,
         ("GET", "/api/schedule") => handle_schedule_get(state).await,
@@ -284,9 +300,12 @@ async fn handle_overview(state: Arc<UiState>) -> HttpResponse {
             }
         }
 
+        let _ = state.protection().check_auto_resume(&state);
         let cache_stats = state.cache().stats();
         let protection = state.protection().status().map_err(|e| e.to_string())?;
         let schedule = state.scheduler().status().map_err(|e| e.to_string())?;
+        let preferences = state.preferences().get().map_err(|e| e.to_string())?;
+        let power = detect_power_status();
         let resources = state.resource_metrics();
 
         Ok(serde_json::json!({
@@ -297,6 +316,8 @@ async fn handle_overview(state: Arc<UiState>) -> HttpResponse {
             "sqlite_journal_mode": journal_mode,
             "protection": protection,
             "schedule": schedule,
+            "preferences": preferences,
+            "power": power,
             "resources": resources,
             "quarantine": {
                 "active": active_quarantine,
@@ -394,6 +415,127 @@ async fn handle_scan(state: Arc<UiState>, req: HttpRequest) -> HttpResponse {
     })
     .await;
 
+    map_blocking_json(res)
+}
+
+async fn handle_preferences_get(state: Arc<UiState>) -> HttpResponse {
+    match state.preferences().get() {
+        Ok(preferences) => HttpResponse::ok_json(&serde_json::json!({
+            "preferences": preferences,
+            "mode_profile": preferences.mode.profile(),
+            "power": detect_power_status(),
+        })),
+        Err(err) => HttpResponse::error_json(500, "Internal Server Error", &err.to_string()),
+    }
+}
+
+async fn handle_preferences_update(state: Arc<UiState>, req: HttpRequest) -> HttpResponse {
+    let patch: PreferencesPatch = match serde_json::from_slice(&req.body) {
+        Ok(p) => p,
+        Err(err) => {
+            return HttpResponse::error_json(400, "Bad Request", &format!("invalid JSON: {err}"));
+        }
+    };
+
+    let autostart_req = patch.autostart_enabled;
+    let state_bg = Arc::clone(&state);
+    let res = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let (prefs, mode_changed) = state_bg
+            .preferences()
+            .update(&patch)
+            .map_err(|e| e.to_string())?;
+
+        if mode_changed {
+            let _ = state_bg
+                .apply_mode_change(prefs.mode)
+                .map_err(|e| e.to_string())?;
+        }
+
+        let autostart_target = if let Some(enable_auto) = autostart_req {
+            Some(
+                apply_session_autostart(
+                    enable_auto,
+                    &state_bg.config().rules_dir,
+                    &state_bg.config().quarantine_dir,
+                )
+                .map_err(|e| e.to_string())?,
+            )
+        } else {
+            None
+        };
+
+        Ok(serde_json::json!({
+            "preferences": prefs,
+            "mode_profile": prefs.mode.profile(),
+            "mode_changed": mode_changed,
+            "autostart_target": autostart_target,
+        }))
+    })
+    .await;
+
+    let response = map_blocking_json(res);
+    // Apply watcher polling cadence on async runtime after mode switch.
+    if response.status == 200
+        && let Ok(prefs) = state.preferences().get()
+    {
+        let _ = state
+            .protection()
+            .apply_poll_interval(&state, prefs.mode.profile().poll_interval_ms);
+    }
+    response
+}
+
+async fn handle_protection_pause(state: Arc<UiState>, req: HttpRequest) -> HttpResponse {
+    let payload: PauseProtectionRequest = if req.body.is_empty() {
+        PauseProtectionRequest {
+            minutes: default_pause_minutes(),
+        }
+    } else {
+        match serde_json::from_slice(&req.body) {
+            Ok(p) => p,
+            Err(err) => {
+                return HttpResponse::error_json(
+                    400,
+                    "Bad Request",
+                    &format!("invalid JSON: {err}"),
+                );
+            }
+        }
+    };
+    match state
+        .protection()
+        .pause_for_minutes(&state, payload.minutes)
+    {
+        Ok(status) => HttpResponse::ok_json(&serde_json::json!({ "protection": status })),
+        Err(err) => HttpResponse::error_json(400, "Bad Request", &err.to_string()),
+    }
+}
+
+async fn handle_diagnostics_selftest(state: Arc<UiState>) -> HttpResponse {
+    let res = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
+        let started = Instant::now();
+        let engine = state.engine_snapshot().map_err(|e| e.to_string())?;
+        let mut checks = run_core_self_checks(&engine);
+        checks.extend(state.quarantine().run_vault_self_checks());
+
+        let prot = state.protection().status().map_err(|e| e.to_string())?;
+        checks.push(DiagnosticCheck {
+            id: "realtime_protection_controller".to_string(),
+            title: "Controlador de protección en tiempo real".to_string(),
+            passed: !prot.backend.is_empty(),
+            detail: format!(
+                "estado={}, backend={}, carpetas={}",
+                if prot.enabled { "activo" } else { "pausado" },
+                prot.backend,
+                prot.watched_dirs.len()
+            ),
+        });
+
+        let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let report = SelfTestReport::from_checks(checks, elapsed);
+        serde_json::to_value(report).map_err(|e| e.to_string())
+    })
+    .await;
     map_blocking_json(res)
 }
 

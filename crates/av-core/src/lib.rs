@@ -20,6 +20,7 @@ pub const CORE_API_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod archive;
 pub mod binary;
 pub mod cache;
+pub mod diagnostics;
 pub mod error;
 pub mod feed;
 pub mod hashing;
@@ -38,6 +39,7 @@ pub use binary::{
     SectionSummary, inspect_binary,
 };
 pub use cache::{CacheStats, DEFAULT_CACHE_CAPACITY, FileFingerprint, VerdictCache};
+pub use diagnostics::{DiagnosticCheck, SelfTestReport, run_core_self_checks, run_core_self_test};
 pub use error::{EngineError, EngineResult};
 pub use feed::{
     FEED_SCHEMA_VERSION, FeedKeyPair, MANIFEST_FILENAME, RuleFileDigest, RuleUpdateSummary,

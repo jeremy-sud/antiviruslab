@@ -10,7 +10,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use av_core::{ScanReport, SinglePassAnalyzer};
+use av_core::{DiagnosticCheck, ScanReport, SinglePassAnalyzer};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -519,6 +519,110 @@ impl QuarantineManager {
         &self.store
     }
 
+    /// Runs 4 zero-side-effect health checks against the quarantine vault (SQLite WAL mode,
+    /// schema migration version, in-memory ChaCha20-Poly1305 round-trip + tamper rejection,
+    /// and vault directory ACL hardening).
+    ///
+    /// Complexity: $O(1)$ time and space.
+    pub fn run_vault_self_checks(&self) -> Vec<DiagnosticCheck> {
+        let mut checks = Vec::with_capacity(4);
+
+        // 1. SQLite WAL mode
+        let wal_check = match self.store.journal_mode() {
+            Ok(mode) => DiagnosticCheck {
+                id: "sqlite_wal_mode".to_string(),
+                title: "Base de datos local en modo seguro WAL".to_string(),
+                passed: mode.eq_ignore_ascii_case("wal"),
+                detail: format!("journal_mode={mode}"),
+            },
+            Err(err) => DiagnosticCheck {
+                id: "sqlite_wal_mode".to_string(),
+                title: "Base de datos local en modo seguro WAL".to_string(),
+                passed: false,
+                detail: err.to_string(),
+            },
+        };
+        checks.push(wal_check);
+
+        // 2. SQLite schema migration version
+        let schema_check = match self.store.schema_version() {
+            Ok(ver) => DiagnosticCheck {
+                id: "sqlite_schema_version".to_string(),
+                title: "Esquema y migraciones SQLite actualizados".to_string(),
+                passed: ver == crate::store::CURRENT_SQLITE_SCHEMA_VERSION,
+                detail: format!(
+                    "versión={ver} (esperada {})",
+                    crate::store::CURRENT_SQLITE_SCHEMA_VERSION
+                ),
+            },
+            Err(err) => DiagnosticCheck {
+                id: "sqlite_schema_version".to_string(),
+                title: "Esquema y migraciones SQLite actualizados".to_string(),
+                passed: false,
+                detail: err.to_string(),
+            },
+        };
+        checks.push(schema_check);
+
+        // 3. In-memory ChaCha20-Poly1305 AEAD encryption, decryption, and 1-bit tamper rejection
+        let probe_aad = build_aad("selftest-uuid", "00000000");
+        let probe_plain = b"Aegis AEAD vault self-diagnostic probe";
+        let aead_check = match encrypt_blob(&self.key, probe_plain, &probe_aad) {
+            Ok(mut enc) => {
+                let roundtrip_ok = decrypt_blob(&self.key, &enc.nonce, &enc.ciphertext, &probe_aad)
+                    .is_ok_and(|pt| pt.as_slice() == probe_plain);
+                if let Some(first) = enc.ciphertext.first_mut() {
+                    *first ^= 0x01;
+                }
+                let tamper_rejected =
+                    decrypt_blob(&self.key, &enc.nonce, &enc.ciphertext, &probe_aad).is_err();
+                DiagnosticCheck {
+                    id: "aead_quarantine_crypto".to_string(),
+                    title: "Cifrado autenticado de cuarentena (ChaCha20-Poly1305)".to_string(),
+                    passed: roundtrip_ok && tamper_rejected,
+                    detail: format!(
+                        "descifrado={roundtrip_ok}, rechazo_manipulación={tamper_rejected}"
+                    ),
+                }
+            }
+            Err(err) => DiagnosticCheck {
+                id: "aead_quarantine_crypto".to_string(),
+                title: "Cifrado autenticado de cuarentena (ChaCha20-Poly1305)".to_string(),
+                passed: false,
+                detail: err.to_string(),
+            },
+        };
+        checks.push(aead_check);
+
+        // 4. Vault directory ACL hardening
+        let acl_mode = crate::acl::active_vault_acl_mode();
+        #[cfg(unix)]
+        let (acl_ok, acl_detail) = {
+            use std::os::unix::fs::PermissionsExt;
+            match fs::metadata(&self.vault_dir) {
+                Ok(meta) => {
+                    let mode = meta.permissions().mode() & 0o777;
+                    (
+                        mode == 0o700,
+                        format!("modo={acl_mode:?}, permisos=0o{mode:03o}"),
+                    )
+                }
+                Err(err) => (false, err.to_string()),
+            }
+        };
+        #[cfg(not(unix))]
+        let (acl_ok, acl_detail) = (self.vault_dir.is_dir(), format!("modo={acl_mode:?}"));
+
+        checks.push(DiagnosticCheck {
+            id: "vault_acl_hardening".to_string(),
+            title: "Permisos restringidos de la bóveda".to_string(),
+            passed: acl_ok,
+            detail: acl_detail,
+        });
+
+        checks
+    }
+
     /// Computes total on-disk bytes occupied by the vault directory (`catalog.db`, WAL/SHM,
     /// `master.key`, and encrypted `blobs/`).
     ///
@@ -851,6 +955,14 @@ mod tests {
             Err(QuarantineError::DestinationExists(_))
         ));
         assert_eq!(fs::read(&occupied)?, b"must remain untouched");
+
+        // All 4 vault self-diagnostic checks must pass cleanly.
+        let checks = manager.run_vault_self_checks();
+        assert_eq!(checks.len(), 4);
+        assert!(
+            checks.iter().all(|c| c.passed),
+            "expected all vault self-checks to pass: {checks:?}"
+        );
         Ok(())
     }
 }

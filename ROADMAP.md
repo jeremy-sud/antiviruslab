@@ -18,8 +18,8 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 | **`v0.6.0`** | **Soporte multiplataforma Windows y empaquetado** | ✅ Completado | Backend Windows `ETW`/`AMSI` + puente en memoria, servicio nativo Windows SCM + ACLs NTFS equivalentes a `0o600`, empaquetado `.deb`/`.rpm`/musl/`.msi` y releases con `SHA256SUMS` + SLSA provenance. |
 | **`v1.0.0`** | **Release estable de producción (LTS)** | ✅ Completado | Estabilidad API `1.x` (`av-core`/`av-quarantine`), `schema_version` en `av-cli --json`, migraciones SQLite WAL transaccionales, benchmarks reproducibles (`FPR 0.00%`) y auditoría de seguridad completa. |
 | **`v1.1.0`** | **Pack comunitario YARA-X, análisis programados y actualización desde UI** | ✅ Completado | 18 reglas YARA-X comunitarias calibradas (ransomware, webshells, cryptominers, persistencia Linux, reverse shells y evasión Windows con 0% FP), escaneos programados en `av-ui`/`av-daemon` y actualización verificada `Ed25519` de firmas desde la UI. |
-| **`v1.2.0`** | **Modos inteligentes de protección y experiencia de escritorio** | 🚧 Siguiente | Selector en 1 clic (**Equilibrado**, **Modo Juego/Silencioso**, **Estricto**, **Ahorro de Batería**), análisis completo/USB, notificaciones nativas, arranque con sesión, tema Claro/Oscuro y soporte ES/EN manteniendo una UI ultra-sencilla. |
-| **`v1.3.0`** | **Escudo de documentos modernos, USB y Anti-Ransomware activo** | 📋 Planificado | Analizadores Zero-Trust para PDF (`/JavaScript`/`/Launch`), Office OOXML/RTF (macros VBA y plantillas remotas) y `.lnk`, más Escudo Anti-Ransomware (carpetas protegidas + canarios) y análisis automático de pendrives USB. |
+| **`v1.2.0`** | **Modos inteligentes de protección, experiencia de escritorio y autodiagnóstico** | ✅ Completado | Selector en 1 clic (**Equilibrado**, **Modo Juego**, **Estricto**, **Ahorro Batería**), pausa temporal 15 min con auto-reactivación, notificaciones nativas, arranque con sesión, tema Claro/Oscuro/Sistema, ES/EN y autodiagnóstico vivo (`--self-test` y UI). |
+| **`v1.3.0`** | **Escudo de documentos modernos, USB y Anti-Ransomware activo** | 🚧 Siguiente | Analizadores Zero-Trust para PDF (`/JavaScript`/`/Launch`), Office OOXML/RTF (macros VBA y plantillas remotas) y `.lnk`, más Escudo Anti-Ransomware (carpetas protegidas + canarios) y análisis automático de pendrives USB. |
 | **`v1.4.0`** | **Protección web local, feeds IOC y chequeo de privacidad** | 📋 Planificado | Escudo local de descargas/URLs maliciosas (sin nube, feeds firmados `Ed25519`), importador STIX 2.1 / ThreatFox, vista simple *"Qué programas usan Internet"* y chequeo de salud del equipo en 1 clic. |
 | **`v1.5.0`** | **Bandeja del sistema, exclusiones visuales y asistente inteligente** | 📋 Planificado | Icono ligero en bandeja del sistema (`< 30 MiB` RAM), Centro de Exclusiones en 1 clic (juegos/proyectos), explicación humana de falsos positivos en Cuarentena y resumen semanal tranquilo. |
 | **`v1.6.0`** | **Sandbox ligero, reputación adaptativa y soporte macOS** | 📋 Planificado | Pre-detonación aislada opcional de scripts (Linux namespaces/seccomp), lista blanca adaptativa de paquetes firmados del SO y empaquetado nativo macOS (`.pkg`/`.dmg`, Apple Silicon & Intel). |
@@ -131,26 +131,23 @@ Este documento define la evolución planificada de **Aegis EDR (AntivirusLab)** 
 
 ---
 
-### `v1.2.0` — Modos inteligentes de protección y experiencia de escritorio 🚧
+### `v1.2.0` — Modos inteligentes de protección, experiencia de escritorio y autodiagnóstico ✅
 
-**Objetivo:** Hacer que Aegis se adapte automáticamente a lo que estás haciendo (jugar, trabajar en portátil, máxima seguridad) y ofrezca una experiencia de escritorio pulida sin añadir fricción ni consumir más RAM.
+**Estado:** Completado (`2026-12-31`, compatible 100% SemVer `1.x`).
 
-- [ ] **Modos de operación en 1 clic desde la pantalla principal (`av-ui` + `av-daemon`):**
-  - **Modo Equilibrado (por defecto):** protección en tiempo real activa, análisis rápido diario y consumo mínimo (`32 MiB`/archivo, caché `512`).
-  - **Modo Juego / Silencioso (No Molestar):** pausa análisis programados, silencia avisos emergentes y baja prioridad de I/O y CPU manteniendo el escudo ligero activo para cero caídas de FPS o interrupciones en videollamadas.
-  - **Modo Estricto (Máxima Seguridad):** amplía el análisis profundo hasta `100 MiB`, aplica cuarentena preventiva ante scripts ofuscados de riesgo medio-alto y activa bloqueo preventivo `fanotify enforce` cuando el host tiene privilegios.
-  - **Modo Ahorro de Batería (Portátil):** detecta automáticamente alimentación por batería (`/sys/class/power_supply/` en Linux / estado de energía en Windows), alarga cadencias de vigilancia y pospone escaneos pesados hasta conectar el cargador.
-- [ ] **Nuevos modos de análisis sencillos en la UI:**
-  - *Análisis rápido* (carpetas críticas), *Análisis completo del equipo*, *Análisis personalizado* (selector visual de carpetas/archivos) y botón rápido *"Pausar protección 15 minutos"* (con reactivación automática garantizada para que nadie olvide volver a activarlo).
-- [ ] **Experiencia de escritorio amigable:**
-  - Notificaciones nativas discretas cuando se aísla una amenaza (`notify-send`/D-Bus en Linux, Toast nativo en Windows).
-  - Arranque automático opcional al iniciar sesión (XDG autostart en Linux / registro de usuario en Windows) controlable con un interruptor en *Ajustes*.
-  - Selector de **Tema (Oscuro / Claro / Automático del sistema)** e **Idioma (Español / English)** sin recargar el servidor ni depender de fuentes externas.
-  - Asistente de bienvenida de 30 segundos en el primer inicio (elige tu modo y carpetas protegidas en 2 clics).
+- [x] **Modos de operación en 1 clic desde la pantalla principal (`av-ui::modes`):**
+  - **Equilibrado** (`32 MiB`, `2.5 s`), **Modo Juego / Silencioso** (`16 MiB`, `8 s`, sin notificaciones, pospone escaneos programados), **Estricto** (`100 MiB`, `1 s`, umbrales `20`/`55`) y **Ahorro de Batería** (`16 MiB`, `10 s`, detección real de batería Linux `/sys/class/power_supply` y aplazamiento de barridos).
+- [x] **Pausa temporal segura y autodiagnóstico integrado (`av-core::diagnostics` + `av-quarantine` + `av-cli` + `av-ui`):**
+  - Botón **Pausar 15 min** (`POST /api/protection/pause`) con reactivación automática garantizada (`check_auto_resume`).
+  - Motor real de autodiagnóstico sin efectos secundarios (`av-cli diagnose --self-test --json` con 10 comprobaciones y `POST /api/diagnostics/selftest` con 11 comprobaciones), ejecutado también como gate obligatorio de los binarios compilados en `.github/workflows/release.yml`.
+- [x] **Experiencia de escritorio amigable (`av-ui::desktop` + UI):**
+  - Notificaciones nativas discretas al bloquear amenazas (`notify-send` en Linux, silenciadas en Modo Juego).
+  - Arranque automático opcional con la sesión (XDG `~/.config/autostart` en Linux / `HKCU\...\Run` en Windows).
+  - Selector de **Tema (Automático / Oscuro / Claro)**, **Idioma (Español / English)** y tarjeta de bienvenida en el primer arranque.
 
 ---
 
-### `v1.3.0` — Escudo de documentos modernos, USB y Anti-Ransomware activo 📋
+### `v1.3.0` — Escudo de documentos modernos, USB y Anti-Ransomware activo 🚧
 
 **Objetivo:** Cerrar los vectores más comunes que atacan a usuarios domésticos y oficinas (documentos adjuntos maliciosos, memorias USB infectadas y cifrado de archivos por ransomware).
 

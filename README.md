@@ -2,7 +2,7 @@
 
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-Edition%202024-orange.svg)](https://www.rust-lang.org/)
-[![Version](https://img.shields.io/badge/version-v1.1.0%20LTS-brightgreen.svg)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.2.0%20LTS-brightgreen.svg)](CHANGELOG.md)
 [![CI](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml/badge.svg)](https://github.com/jeremy-sud/antiviruslab/actions/workflows/ci.yml)
 
 **Aegis EDR (AntivirusLab)** es un motor Antivirus y EDR **100% libre y de código abierto** bajo licencia **Apache 2.0**, escrito íntegramente en **Rust (Edition 2024)** con enfoque *Zero-Trust Parsing*, seguridad de memoria (`unsafe_code = "forbid"`), alta velocidad paralela y cero dependencias propietarias.
@@ -17,12 +17,12 @@ Diseñado con prioridad en **Linux** y arquitectura modular extensible a **Windo
 
 No necesitas compilar código ni instalar Rust. Descarga el paquete para tu sistema operativo desde [**GitHub Releases (última versión)**](https://github.com/jeremy-sud/antiviruslab/releases/latest):
 
-| Sistema Operativo | Enlace directo (`v1.1.0` LTS) | Cómo instalar |
+| Sistema Operativo | Enlace directo (`v1.2.0` LTS) | Cómo instalar |
 | :--- | :--- | :--- |
-| **Windows 10 / 11 (64 bits)** | [Descargar instalador `.msi`](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.1.0/aegis-edr-v1.1.0-x86_64-windows.msi) · [Portátil `.zip`](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.1.0/aegis-edr-v1.1.0-x86_64-pc-windows-msvc.zip) | Haz doble clic en el `.msi` y sigue el asistente. |
-| **Ubuntu / Debian / Linux Mint** | [Descargar paquete `.deb`](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.1.0/aegis-edr_1.1.0_amd64.deb) | `sudo apt install ./aegis-edr_1.1.0_amd64.deb` |
-| **Fedora / RHEL / Rocky** | [Descargar paquete `.rpm`](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.1.0/aegis-edr-1.1.0-1.x86_64.rpm) | `sudo dnf install ./aegis-edr-1.1.0-1.x86_64.rpm` |
-| **Cualquier Linux (`x86_64` estático)** | [Descargar `.tar.gz` (`musl`)](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.1.0/aegis-edr-v1.1.0-x86_64-unknown-linux-musl.tar.gz) | Descomprime y ejecuta `./av-ui` |
+| **Windows 10 / 11 (64 bits)** | [Descargar instalador `.msi`](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.2.0/aegis-edr-v1.2.0-x86_64-windows.msi) · [Portátil `.zip`](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.2.0/aegis-edr-v1.2.0-x86_64-pc-windows-msvc.zip) | Haz doble clic en el `.msi` y sigue el asistente. |
+| **Ubuntu / Debian / Linux Mint** | [Descargar paquete `.deb`](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.2.0/aegis-edr_1.2.0_amd64.deb) | `sudo apt install ./aegis-edr_1.2.0_amd64.deb` |
+| **Fedora / RHEL / Rocky** | [Descargar paquete `.rpm`](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.2.0/aegis-edr-1.2.0-1.x86_64.rpm) | `sudo dnf install ./aegis-edr-1.2.0-1.x86_64.rpm` |
+| **Cualquier Linux (`x86_64` estático)** | [Descargar `.tar.gz` (`musl`)](https://github.com/jeremy-sud/antiviruslab/releases/download/v1.2.0/aegis-edr-v1.2.0-x86_64-unknown-linux-musl.tar.gz) | Descomprime y ejecuta `./av-ui` |
 
 > **Verificación de integridad:** todos los archivos incluyen checksums en [`SHA256SUMS.txt`](https://github.com/jeremy-sud/antiviruslab/releases/latest/download/SHA256SUMS.txt) y atestación criptográfica **SLSA Build Provenance**.
 
@@ -60,7 +60,7 @@ irm https://raw.githubusercontent.com/jeremy-sud/antiviruslab/main/scripts/insta
 - **Actualización de firmas verificada con `Ed25519`:** firma, verificación estricta y reemplazo atómico de bundles de reglas YARA-X con precompilación en staging y rollback automático.
 - **Paralelismo y ejecución asíncrona:** `rayon` para escaneo recursivo paralelo en CLI y `tokio` para monitoreo continuo y cola de eventos en el daemon (`av-daemon`).
 - **Telemetría EDR, correlación conductual y SIEM:** colector de procesos Linux (`/proc` sin privilegios + catálogo CO-RE eBPF), motor de correlación temporal (servidor web → shell, ejecución *fileless* `memfd:`, `ptrace`, drop+exec en `/tmp` y conexiones C2), exportación **ECS 8.11** / **Syslog RFC 5424**, métricas **Prometheus `/metrics`** y paquetes forenses cifrados con `ChaCha20-Poly1305`.
-- **Interfaz Local Sencilla y Automática (`av-ui`):** aplicación web local 100% Rust puro (cero Node.js/Electron/CDNs), pensada para cualquier usuario sin tecnicismos: muestra el estado activo del antivirus, protege carpetas automáticamente en segundo plano (`av-monitor`), ejecuta análisis automáticos programados (diario/semanal/por hora), aísla amenazas solas, permite actualizar firmas `Ed25519` en caliente y mantiene un consumo muy bajo de RAM (`32 MiB`/caché de `512`) y espacio en disco (compactación SQLite WAL + `VACUUM`).
+- **Interfaz Local Sencilla y Automática (`av-ui`):** aplicación web local 100% Rust puro (cero Node.js/Electron/CDNs), pensada para cualquier usuario sin tecnicismos: muestra el estado activo del antivirus, incluye modos en 1 clic (**Equilibrado**, **Modo Juego**, **Estricto**, **Ahorro Batería**), pausa temporal de 15 min con auto-reactivación, tema Claro/Oscuro/Sistema, idioma Español/English, autodiagnóstico en vivo, análisis programados y actualización verificada `Ed25519` manteniendo mínimo consumo de RAM y espacio.
 - **Pack Comunitario de Firmas YARA-X (`rules/`):** 18 reglas calibradas con 0% falsos positivos cubriendo ransomware, webshells (PHP/JSP/ASPX), cryptominers (Stratum/XMRig), persistencia Linux, reverse shells multi-lenguaje, loaders `memfd` y evasión/AMSI-bypass/LOLBins en Windows.
 - **Multiplataforma Linux y Windows + Distribución Reproducible:** backend Windows `ETW`/`AMSI` (inspección en memoria de scripts UTF-16LE/UTF-8), servicio nativo Windows SCM con ACLs NTFS exclusivas (`icacls /inheritance:r` equivalentes a `0o600`), empaquetado `.deb`/`.rpm`/estático `musl`/`.msi` (WiX v4) y releases firmados con `SHA256SUMS` + SLSA Provenance.
 - **Observabilidad lista para SIEM:** salida `--json` limpia en `stdout` y logs estructurados JSON con `tracing` en `stderr`.
@@ -129,10 +129,14 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Uso de la CLI (`av-cli`)
 
-### 1. Diagnóstico del motor y bóveda
+### 1. Diagnóstico y autodiagnóstico del motor y bóveda
 
 ```bash
+# Diagnóstico rápido de estado y versión
 cargo run -p av-cli -- diagnose --json
+
+# Autodiagnóstico completo en memoria (10 pruebas: EICAR, 0 FP, W+X ELF, scripts, anti-zip-bomb, AEAD y WAL)
+cargo run -p av-cli -- diagnose --self-test --json
 ```
 
 ### 2. Escaneo de un archivo o directorio
@@ -303,8 +307,8 @@ ssh -L 8787:127.0.0.1:8787 usuario@servidor-linux
 
 ```bash
 # En Linux — construir paquete reproducible .deb o .rpm tras `cargo build --release`:
-bash packaging/linux/build-deb.sh 1.1.0 target/release dist
-bash packaging/linux/build-rpm.sh 1.1.0 target/release dist
+bash packaging/linux/build-deb.sh 1.2.0 target/release dist
+bash packaging/linux/build-rpm.sh 1.2.0 target/release dist
 ```
 
 Los artefactos multiplataforma (`.tar.gz` GNU y `musl` estático, `.deb`, `.rpm`, `.zip` Windows y `.msi` WiX v4) se generan automáticamente en GitHub Releases con `SHA256SUMS.txt` y provenance SLSA.

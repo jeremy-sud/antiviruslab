@@ -11,6 +11,7 @@ use tracing::{info, warn};
 use walkdir::WalkDir;
 
 use crate::error::{UiError, UiResult};
+use crate::modes::{PreferencesStore, ProtectionMode};
 use crate::protection::{
     DEFAULT_WATCH_POLL_INTERVAL_MS, ProtectionController, discover_default_watch_dirs,
 };
@@ -101,6 +102,7 @@ pub struct UiState {
     quarantine: Arc<QuarantineManager>,
     protection: Arc<ProtectionController>,
     scheduler: Arc<ScanScheduler>,
+    preferences: Arc<PreferencesStore>,
     session_token: String,
 }
 
@@ -108,14 +110,16 @@ impl UiState {
     /// Initializes [`UiState`], generating a 256-bit CSPRNG anti-CSRF session token,
     /// compiling YARA-X rules, opening SQLite WAL quarantine storage, and wiring Layer 1
     /// reputation, trusted signers, bounded [`VerdictCache`], [`ProtectionController`],
-    /// and [`ScanScheduler`].
+    /// [`ScanScheduler`], and [`PreferencesStore`].
     ///
     /// Complexity: $O(R)$ where $R$ is total rule source bytes compiled.
     pub fn new(config: UiConfig) -> UiResult<Self> {
         config.validate()?;
         let quarantine = Arc::new(QuarantineManager::open(&config.quarantine_dir)?);
         let cache = Arc::new(VerdictCache::new(config.verdict_cache_capacity));
-        let engine = build_scan_engine(&config, &quarantine, &cache)?;
+        let preferences = Arc::new(PreferencesStore::open(&config.quarantine_dir));
+        let active_mode = preferences.get()?.mode;
+        let engine = build_scan_engine(&config, active_mode, &quarantine, &cache)?;
         let session_token = generate_session_token()?;
         let protection = Arc::new(ProtectionController::new(
             config.auto_protect,
@@ -131,6 +135,7 @@ impl UiState {
             rules_loaded = engine.yara_rule_count(),
             quarantine_dir = %config.quarantine_dir.display(),
             auto_protect = config.auto_protect,
+            mode = ?active_mode,
             watched_dirs = config.watch_dirs.len(),
             "initialized Aegis UI state"
         );
@@ -142,6 +147,7 @@ impl UiState {
             quarantine,
             protection,
             scheduler,
+            preferences,
             session_token,
         })
     }
@@ -188,18 +194,47 @@ impl UiState {
         Arc::clone(&self.scheduler)
     }
 
+    /// Returns a shared handle to persisted [`PreferencesStore`].
+    ///
+    /// Complexity: $O(1)$ time and space.
+    pub fn preferences(&self) -> Arc<PreferencesStore> {
+        Arc::clone(&self.preferences)
+    }
+
     /// Collects live RAM (RSS) and on-disk vault size metrics.
     ///
     /// Complexity: $O(N)$ over files in `quarantine_dir` + $O(1)$ `/proc/self/status` read.
     pub fn resource_metrics(&self) -> ResourceMetrics {
         let stats = self.cache.stats();
+        let active_max_file = self
+            .engine
+            .read()
+            .map(|e| e.config().max_file_size)
+            .unwrap_or(self.config.max_file_size);
         ResourceMetrics {
             ram_rss_bytes: current_process_rss_bytes(),
             disk_vault_bytes: self.quarantine.vault_disk_usage_bytes(),
             cache_entries: stats.entries,
             cache_capacity: stats.capacity,
-            max_file_size_bytes: self.config.max_file_size,
+            max_file_size_bytes: active_max_file,
         }
+    }
+
+    /// Rebuilds the active [`ScanEngine`] applying the thresholds and file-size bounds
+    /// of `mode` and invalidates [`VerdictCache`] cleanly.
+    ///
+    /// Complexity: $O(R)$ rule compilation time.
+    pub fn apply_mode_change(&self, mode: ProtectionMode) -> UiResult<u64> {
+        let updated = build_scan_engine(&self.config, mode, &self.quarantine, &self.cache)?;
+        let mut guard = self.engine.write().map_err(|_| UiError::LockPoisoned)?;
+        *guard = updated;
+        let generation = self.cache.invalidate_all();
+        info!(
+            ?mode,
+            cache_generation = generation,
+            "applied protection mode profile to engine"
+        );
+        Ok(generation)
     }
 
     /// Clones a lightweight snapshot of the active [`ScanEngine`] ($O(1)$ `Arc` clones).
@@ -215,7 +250,8 @@ impl UiState {
     ///
     /// Complexity: $O(R)$ compilation time.
     pub fn reload_rules(&self) -> UiResult<(usize, u64)> {
-        let updated = build_scan_engine(&self.config, &self.quarantine, &self.cache)?;
+        let active_mode = self.preferences.get()?.mode;
+        let updated = build_scan_engine(&self.config, active_mode, &self.quarantine, &self.cache)?;
         let count = updated.yara_rule_count();
         let mut guard = self.engine.write().map_err(|_| UiError::LockPoisoned)?;
         *guard = updated;
@@ -310,6 +346,7 @@ pub fn current_process_rss_bytes() -> Option<u64> {
 
 fn build_scan_engine(
     config: &UiConfig,
+    mode: ProtectionMode,
     quarantine: &QuarantineManager,
     cache: &Arc<VerdictCache>,
 ) -> UiResult<ScanEngine> {
@@ -323,8 +360,16 @@ fn build_scan_engine(
         YaraEngine::empty()
     };
 
+    let profile = mode.profile();
+    let effective_max_size = if mode == ProtectionMode::Balanced {
+        config.max_file_size
+    } else {
+        profile.max_file_size_bytes
+    };
     let scan_cfg = ScanConfig {
-        max_file_size: config.max_file_size,
+        max_file_size: effective_max_size,
+        suspicious_threshold: profile.suspicious_threshold,
+        malicious_threshold: profile.malicious_threshold,
         ..ScanConfig::default()
     };
     let rep = quarantine.reputation_store()?;

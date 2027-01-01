@@ -53,8 +53,8 @@ O mediante variable de entorno: `AEGIS_UI_BIND=127.0.0.1:9090 aegis-antivirus`.
 Es completamente normal cuando ejecutas Aegis como usuario estándar sin `root` (`CAP_SYS_ADMIN`). Aegis cambia automáticamente a su vigilante ligero sin privilegios (`PollingFileMonitor`), manteniendo la protección automática activa con mínimo consumo de CPU. Si necesitas intercepción a nivel de kernel (`FAN_OPEN_PERM`), utiliza el servicio `systemd` incluido en [deploy/aegis-edr.service](../deploy/aegis-edr.service).
 
 ### ¿Cómo compruebo la salud del motor, reglas cargadas y base de datos?
-Ejecuta:
+Desde la interfaz web entra en **Ajustes → Comprobar que el antivirus funciona → Comprobar ahora**, o desde terminal ejecuta:
 ```bash
-av-cli diagnose --json
+av-cli diagnose --self-test --json
 ```
-Verás la versión, sistema operativo, modo ACL de la bóveda (`unix_posix0600` o `windows_ntfs_owner_only`), versión del esquema SQLite (`2`), tamaño en disco y cantidad de reglas YARA-X compiladas.
+Ejecuta 10 pruebas en memoria sin tocar tus archivos (EICAR, control de cero falsos positivos, análisis binario `W+X`, scripts UTF-16LE, protección anti-zip-bomb, cifrado AEAD `ChaCha20-Poly1305` con prueba de manipulación, SQLite WAL, versión de esquema `2` y permisos ACL).

@@ -6,6 +6,148 @@
 
   let currentView = "home";
   let lastOverview = null;
+  let currentLang = "es";
+
+  const I18N = {
+    es: {
+      tab_home: "Protección",
+      tab_quarantine: "Cuarentena",
+      tab_activity: "Historial",
+      tab_settings: "Ajustes",
+      welcome_title: "¡Bienvenido a Aegis Antivirus!",
+      welcome_desc: "Tu protección automática ya está lista y funcionando 100% en tu equipo. Elige un modo abajo si quieres personalizarla.",
+      welcome_ok: "Entendido",
+      pause_15m: "Pausar 15 min",
+      btn_quick_scan: "Análisis rápido",
+      btn_custom_scan: "Analizar carpeta o archivo",
+      btn_scan_go: "Analizar",
+      btn_hide: "Ocultar",
+      mode_balanced: "Equilibrado",
+      mode_balanced_desc: "Uso diario · bajo consumo",
+      mode_gaming: "Modo Juego",
+      mode_gaming_desc: "Sin avisos ni interrupciones",
+      mode_strict: "Estricto",
+      mode_strict_desc: "Máxima protección profunda",
+      mode_battery: "Ahorro Batería",
+      mode_battery_desc: "Ideal para portátiles",
+      metric_ram_label: "Uso de memoria",
+      metric_ram_hint: "Consumo ligero en segundo plano",
+      metric_disk_label: "Espacio usado",
+      metric_auto_label: "Protección automática",
+      recent_title: "Actividad reciente",
+      recent_all: "Ver historial completo",
+      q_title: "Archivos en Cuarentena",
+      q_desc: "Los archivos peligrosos se aíslan automáticamente aquí. No pueden ejecutarse ni dañar tu equipo.",
+      q_show_all: "Ver anteriores",
+      alerts_title: "Avisos de seguridad del sistema",
+      alerts_desc: "Comportamientos sospechosos detectados automáticamente.",
+      history_title: "Historial de revisiones",
+      history_desc: "Últimos archivos revisados por Aegis de forma automática o manual.",
+      btn_clean_history: "Limpiar historial",
+      diag_title: "Comprobar que el antivirus funciona",
+      diag_desc: "Ejecuta una prueba segura interna (sin tocar tus archivos) para verificar detección, cifrado y base de datos.",
+      btn_run_selftest: "Comprobar ahora",
+      set_prot_title: "Protección automática",
+      set_rt_title: "Protección en tiempo real",
+      set_rt_desc: "Vigila automáticamente tus carpetas para detectar amenazas apenas llegan.",
+      set_aq_title: "Aislar amenazas automáticamente",
+      set_aq_desc: "Envía los archivos maliciosos a Cuarentena al instante sin interrumpirte.",
+      set_desktop_title: "Apariencia y escritorio",
+      set_theme_title: "Tema e idioma",
+      set_theme_desc: "Elige cómo prefieres ver la interfaz.",
+      set_notif_title: "Notificaciones de escritorio",
+      set_notif_desc: "Muestra un aviso discreto cuando se bloquea una amenaza (se silencia en Modo Juego).",
+      set_autostart_title: "Iniciar con mi sesión",
+      set_autostart_desc: "Activa la protección automáticamente al encender tu equipo.",
+      sched_title: "Análisis automático programado",
+      sched_desc: "Revisa tus carpetas de forma periódica sin interrumpir tu trabajo.",
+      btn_run_now: "Ejecutar ahora",
+      sched_periodic_title: "Revisiones periódicas automáticas",
+      btn_save_schedule: "Guardar horario",
+      folders_title: "Carpetas protegidas automáticamente",
+      folders_desc: "Aegis revisa automáticamente los archivos que se guarden en estas carpetas y las incluye en el Análisis rápido.",
+      btn_add_folder: "Añadir carpeta",
+      res_title: "Memoria y espacio en disco",
+      res_desc: "Aegis limpia su historial automáticamente para ocupar muy pocos recursos.",
+      btn_compact: "Liberar espacio ahora",
+      adv_summary: "Opciones avanzadas (para usuarios técnicos)",
+    },
+    en: {
+      tab_home: "Protection",
+      tab_quarantine: "Quarantine",
+      tab_activity: "History",
+      tab_settings: "Settings",
+      welcome_title: "Welcome to Aegis Antivirus!",
+      welcome_desc: "Automatic protection is already active and running 100% locally. Pick a mode below anytime.",
+      welcome_ok: "Got it",
+      pause_15m: "Pause 15 min",
+      btn_quick_scan: "Quick Scan",
+      btn_custom_scan: "Scan folder or file",
+      btn_scan_go: "Scan",
+      btn_hide: "Hide",
+      mode_balanced: "Balanced",
+      mode_balanced_desc: "Everyday · low resource use",
+      mode_gaming: "Gaming Mode",
+      mode_gaming_desc: "Silent · zero interruptions",
+      mode_strict: "Strict",
+      mode_strict_desc: "Maximum deep protection",
+      mode_battery: "Battery Saver",
+      mode_battery_desc: "Optimized for laptops",
+      metric_ram_label: "Memory usage",
+      metric_ram_hint: "Lightweight background footprint",
+      metric_disk_label: "Disk space",
+      metric_auto_label: "Automatic protection",
+      recent_title: "Recent activity",
+      recent_all: "View full history",
+      q_title: "Quarantined Files",
+      q_desc: "Harmful files are automatically encrypted and isolated here so they cannot harm your device.",
+      q_show_all: "Show past items",
+      alerts_title: "System security notices",
+      alerts_desc: "Suspicious behaviors detected automatically.",
+      history_title: "Scan history",
+      history_desc: "Latest files checked automatically or manually by Aegis.",
+      btn_clean_history: "Clear history",
+      diag_title: "Verify antivirus health",
+      diag_desc: "Runs a safe in-memory self-test (never touching your files) to verify detection, encryption, and storage.",
+      btn_run_selftest: "Run health check",
+      set_prot_title: "Automatic protection",
+      set_rt_title: "Real-time protection",
+      set_rt_desc: "Automatically checks new files arriving in your folders.",
+      set_aq_title: "Isolate threats automatically",
+      set_aq_desc: "Moves malicious files to Quarantine immediately without interrupting you.",
+      set_desktop_title: "Appearance & desktop",
+      set_theme_title: "Theme & language",
+      set_theme_desc: "Choose how the interface looks and speaks.",
+      set_notif_title: "Desktop notifications",
+      set_notif_desc: "Shows a subtle alert when a threat is blocked (muted in Gaming Mode).",
+      set_autostart_title: "Launch at sign-in",
+      set_autostart_desc: "Starts protection automatically when you log into your device.",
+      sched_title: "Scheduled automatic scans",
+      sched_desc: "Periodically sweeps your folders without slowing down your work.",
+      btn_run_now: "Run now",
+      sched_periodic_title: "Periodic automatic checks",
+      btn_save_schedule: "Save schedule",
+      folders_title: "Automatically protected folders",
+      folders_desc: "Aegis watches these folders in real time and includes them in Quick Scan.",
+      btn_add_folder: "Add folder",
+      res_title: "Memory & disk usage",
+      res_desc: "Aegis automatically trims old history to keep memory and disk tiny.",
+      btn_compact: "Free space now",
+      adv_summary: "Advanced options (for technical users)",
+    },
+  };
+
+  function applyThemeAndLanguage(prefs) {
+    if (!prefs) return;
+    document.documentElement.setAttribute("data-theme", prefs.theme || "system");
+    currentLang = prefs.language === "en" ? "en" : "es";
+    document.documentElement.setAttribute("lang", currentLang);
+    const dict = I18N[currentLang] || I18N.es;
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const key = el.getAttribute("data-i18n");
+      if (dict[key]) el.textContent = dict[key];
+    });
+  }
 
   async function api(method, path, body) {
     const headers = { Accept: "application/json" };
@@ -109,7 +251,23 @@
   function applyProtectionVisuals(ov) {
     const p = ov.protection;
     const r = ov.resources;
+    const prefs = ov.preferences;
+    const power = ov.power;
     const activeQ = ov.quarantine.active || 0;
+
+    if (prefs) {
+      applyThemeAndLanguage(prefs);
+      document.getElementById("welcome-banner").classList.toggle("hidden", !!prefs.onboarding_completed);
+      document.querySelectorAll(".mode-card").forEach((card) => {
+        card.classList.toggle("active", card.dataset.mode === prefs.mode);
+      });
+    }
+
+    if (power && power.battery_percent !== null && power.battery_percent !== undefined) {
+      const pill = document.getElementById("battery-pill");
+      pill.textContent = `${power.battery_percent}%`;
+      pill.classList.remove("hidden");
+    }
 
     document.getElementById("footer-version").textContent = `v${ov.version}`;
 
@@ -133,26 +291,37 @@
     const mark = document.getElementById("hero-shield-mark");
 
     hero.classList.remove("protected", "paused", "alert");
+    const isEn = currentLang === "en";
     if (!p.enabled) {
       hero.classList.add("paused");
-      title.textContent = "La protección automática está pausada";
-      subtitle.textContent = "Actívala para que Aegis revise tus archivos automáticamente en segundo plano.";
+      title.textContent = isEn ? "Automatic protection is paused" : "La protección automática está pausada";
+      subtitle.textContent = p.paused_until
+        ? isEn
+          ? `Paused temporarily · will auto-resume at ${formatDate(p.paused_until)}.`
+          : `En pausa temporal · se reactivará automáticamente el ${formatDate(p.paused_until)}.`
+        : isEn
+        ? "Turn it on so Aegis checks your files automatically in the background."
+        : "Actívala para que Aegis revise tus archivos automáticamente en segundo plano.";
       mark.setAttribute("d", "M26 24V40M38 24V40");
     } else if (activeQ > 0) {
       hero.classList.add("protected");
-      title.textContent = "Tu equipo está protegido";
-      subtitle.textContent =
-        activeQ === 1
-          ? "Se aisló 1 archivo peligroso en Cuarentena para mantener tu equipo seguro."
-          : `Se aislaron ${activeQ} archivos peligrosos en Cuarentena para mantener tu equipo seguro.`;
+      title.textContent = isEn ? "Your device is protected" : "Tu equipo está protegido";
+      subtitle.textContent = isEn
+        ? `${activeQ} harmful file(s) safely isolated in Quarantine.`
+        : activeQ === 1
+        ? "Se aisló 1 archivo peligroso en Cuarentena para mantener tu equipo seguro."
+        : `Se aislaron ${activeQ} archivos peligrosos en Cuarentena para mantener tu equipo seguro.`;
       mark.setAttribute("d", "M23 32.5L29 38.5L42 25.5");
     } else {
       hero.classList.add("protected");
-      title.textContent = "Tu equipo está protegido";
-      subtitle.textContent =
-        "La protección automática revisa tus archivos nuevos en segundo plano sin ralentizar tu equipo.";
+      title.textContent = isEn ? "Your device is protected" : "Tu equipo está protegido";
+      subtitle.textContent = isEn
+        ? "Automatic protection checks new files in the background without slowing down your PC."
+        : "La protección automática revisa tus archivos nuevos en segundo plano sin ralentizar tu equipo.";
       mark.setAttribute("d", "M23 32.5L29 38.5L42 25.5");
     }
+
+    document.getElementById("btn-pause-15m").classList.toggle("hidden", !p.enabled);
 
     if (p.last_event_summary) {
       lastEvent.textContent = p.last_event_summary;
@@ -590,6 +759,13 @@
       document.getElementById("setting-protect-toggle").checked = ov.protection.enabled;
       document.getElementById("setting-quarantine-toggle").checked = ov.protection.auto_quarantine;
 
+      if (ov.preferences) {
+        document.getElementById("pref-theme-select").value = ov.preferences.theme || "system";
+        document.getElementById("pref-lang-select").value = ov.preferences.language || "es";
+        document.getElementById("pref-notif-toggle").checked = !!ov.preferences.desktop_notifications;
+        document.getElementById("pref-autostart-toggle").checked = !!ov.preferences.autostart_enabled;
+      }
+
       if (ov.schedule) {
         const sc = ov.schedule;
         document.getElementById("setting-schedule-toggle").checked = sc.enabled;
@@ -868,7 +1044,137 @@
     }
   });
 
-  // Navegación
+  // Navegación y nuevos controles v1.2.0
+  document.getElementById("btn-dismiss-welcome").addEventListener("click", async () => {
+    try {
+      await api("POST", "/api/preferences", { onboarding_completed: true });
+      document.getElementById("welcome-banner").classList.add("hidden");
+    } catch (err) {
+      toast(`Error: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("btn-pause-15m").addEventListener("click", async () => {
+    try {
+      await api("POST", "/api/protection/pause", { minutes: 15 });
+      toast(
+        currentLang === "en"
+          ? "Protection paused for 15 minutes (will resume automatically)"
+          : "Protección pausada 15 minutos (se reactivará sola)",
+        "info"
+      );
+      await refreshHome();
+    } catch (err) {
+      toast(`Error: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("mode-strip").addEventListener("click", async (e) => {
+    const card = e.target.closest(".mode-card");
+    if (!card) return;
+    const mode = card.dataset.mode;
+    try {
+      await api("POST", "/api/preferences", { mode, onboarding_completed: true });
+      toast(
+        currentLang === "en" ? `Mode updated` : `Modo de protección actualizado`,
+        "success"
+      );
+      await refreshHome();
+    } catch (err) {
+      toast(`Error cambiando modo: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("pref-theme-select").addEventListener("change", async (e) => {
+    try {
+      const res = await api("POST", "/api/preferences", { theme: e.target.value });
+      applyThemeAndLanguage(res.preferences);
+    } catch (err) {
+      toast(`Error: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("pref-lang-select").addEventListener("change", async (e) => {
+    try {
+      const res = await api("POST", "/api/preferences", { language: e.target.value });
+      applyThemeAndLanguage(res.preferences);
+      await refreshHome();
+    } catch (err) {
+      toast(`Error: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("pref-notif-toggle").addEventListener("change", async (e) => {
+    try {
+      await api("POST", "/api/preferences", { desktop_notifications: e.target.checked });
+      toast("Preferencia de notificaciones guardada", "info");
+    } catch (err) {
+      toast(`Error: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("pref-autostart-toggle").addEventListener("change", async (e) => {
+    try {
+      await api("POST", "/api/preferences", { autostart_enabled: e.target.checked });
+      toast(
+        e.target.checked
+          ? "Aegis se iniciará automáticamente con tu sesión"
+          : "Inicio automático desactivado",
+        "success"
+      );
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      toast(`No se pudo configurar el inicio automático: ${err.message}`, "error");
+    }
+  });
+
+  document.getElementById("btn-run-selftest").addEventListener("click", async () => {
+    const btn = document.getElementById("btn-run-selftest");
+    const summaryEl = document.getElementById("selftest-summary");
+    const listEl = document.getElementById("selftest-list");
+    btn.disabled = true;
+    btn.textContent = currentLang === "en" ? "Checking…" : "Comprobando…";
+    try {
+      const report = await api("POST", "/api/diagnostics/selftest", {});
+      summaryEl.textContent = report.passed
+        ? currentLang === "en"
+          ? `All good: ${report.checks_passed}/${report.checks_total} health checks passed in ${report.duration_ms} ms.`
+          : `Todo funciona correctamente: ${report.checks_passed}/${report.checks_total} comprobaciones superadas en ${report.duration_ms} ms.`
+        : `Atención: ${report.checks_passed}/${report.checks_total} comprobaciones superadas.`;
+      summaryEl.classList.remove("hidden");
+
+      clearEl(listEl);
+      for (const chk of report.checks) {
+        const item = document.createElement("div");
+        item.className = "list-item";
+        const main = document.createElement("div");
+        main.className = "list-main";
+        const t = document.createElement("div");
+        t.className = "list-title";
+        t.textContent = chk.title;
+        const sub = document.createElement("div");
+        sub.className = "list-sub";
+        sub.textContent = chk.detail;
+        main.append(t, sub);
+        const act = document.createElement("div");
+        act.className = "list-actions";
+        act.appendChild(makeBadge(chk.passed ? "OK" : "Error", chk.passed ? "ok" : "danger"));
+        item.append(main, act);
+        listEl.appendChild(item);
+      }
+      listEl.classList.remove("hidden");
+      toast(
+        report.passed ? "Autodiagnóstico completado con éxito" : "Algunas comprobaciones requieren atención",
+        report.passed ? "success" : "error"
+      );
+    } catch (err) {
+      toast(`Error en autodiagnóstico: ${err.message}`, "error");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = I18N[currentLang].btn_run_selftest;
+    }
+  });
+
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.view));
   });

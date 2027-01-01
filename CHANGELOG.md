@@ -9,8 +9,21 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 ## [Unreleased]
 
 ### Planned
-- Analizadores Zero-Trust de documentos maliciosos (PDF `/JavaScript`/`/Launch`, macros Office OOXML y accesos directos Windows `.lnk`).
-- Notificaciones nativas del escritorio y arranque automático opcional con la sesión de usuario.
+- Analizadores Zero-Trust de documentos maliciosos (PDF `/JavaScript`/`/Launch`, macros Office OOXML/RTF y accesos directos Windows `.lnk`) + Escudo Anti-Ransomware y análisis automático de memorias USB (`v1.3.0`).
+
+## [1.2.0] - 2026-12-31
+
+### Added
+- **Autodiagnóstico integrado sin efectos secundarios (`av-core::diagnostics`, `av-quarantine`, `av-cli`, `av-ui`):**
+  - 6 comprobaciones en memoria en `av-core` (`yara_rules_loaded`, `eicar_signature_detection`, `clean_false_positive_guard`, `elf_wx_binary_parser`, `script_utf16le_deobfuscation`, `archive_anti_zip_bomb`) y 4 comprobaciones de bóveda en `av-quarantine` (`sqlite_wal_mode`, `sqlite_schema_version`, `aead_quarantine_crypto` con verificación de rechazo ante manipulación de 1 bit, `vault_acl_hardening`).
+  - Nuevo flag `av-cli diagnose --self-test --json` (código de salida `0` si todo pasa, `1` si alguna comprobación falla) integrado como gate de verificación de binarios compilados en `.github/workflows/release.yml` (Linux y Windows) y como comprobación post-instalación automática en `scripts/install.sh` y `scripts/install.ps1`.
+  - Nuevo endpoint `POST /api/diagnostics/selftest` (11 comprobaciones incluyendo el controlador de tiempo real) y botón **"Comprobar ahora"** en la interfaz web.
+- **Modos inteligentes de protección y pausa temporal (`av-ui::modes`, `av-ui::protection`):**
+  - 4 perfiles en 1 clic desde la pantalla principal: **Equilibrado**, **Modo Juego / Silencioso** (silencia notificaciones y pospone barridos programados), **Estricto** (`100 MiB`, umbrales `20`/`55`, vigilancia `1 s`) y **Ahorro de Batería** (detección real de batería Linux `/sys/class/power_supply`).
+  - Pausa temporal segura **Pausar 15 min** (`POST /api/protection/pause`) con reactivación automática garantizada (`check_auto_resume`).
+- **Experiencia de escritorio y personalización (`av-ui::desktop` + UI):**
+  - Notificaciones nativas discretas (`notify-send` en Linux, silenciadas automáticamente en Modo Juego), inicio automático opcional con la sesión (XDG `.desktop` en Linux / `HKCU\...\Run` en Windows), selector de **Tema (Automático / Oscuro / Claro)**, **Idioma (Español / English)** y tarjeta de bienvenida en primer inicio persistidos en `ui_prefs.json`.
+- **Pruebas:** suite ampliada a **85 pruebas automatizadas** cubriendo el autodiagnóstico completo en CLI y UI (incluyendo detección de estado degradado), modos de protección, detección de batería sysfs, inicio automático XDG/Windows y pausa temporal con reactivación.
 
 ## [1.1.0] - 2026-12-31
 
@@ -170,7 +183,8 @@ Consulta [docs/VERSIONING.md](docs/VERSIONING.md) para conocer las reglas de ver
 - Endurecimiento en tiempo de compilación en todo el workspace: `unsafe_code = "forbid"`, `clippy::unwrap_used = "deny"`, `clippy::expect_used = "deny"` y `clippy::panic = "deny"`.
 - Protección contra DoS por asignación de `virtual_size` manipulado en cabeceras `PE` mediante slicing con aritmética segura (`checked_add`).
 
-[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/jeremy-sud/antiviruslab/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/jeremy-sud/antiviruslab/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/jeremy-sud/antiviruslab/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.6.0...v1.0.0
 [0.6.0]: https://github.com/jeremy-sud/antiviruslab/compare/v0.5.0...v0.6.0

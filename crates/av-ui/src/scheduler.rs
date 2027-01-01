@@ -213,7 +213,7 @@ impl ScanScheduler {
         mut shutdown: watch::Receiver<bool>,
     ) -> JoinHandle<()> {
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            let mut ticker = tokio::time::interval(Duration::from_secs(10));
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             ticker.tick().await;
 
@@ -226,6 +226,10 @@ impl ScanScheduler {
                         }
                     }
                     _ = ticker.tick() => {
+                        let _ = state.protection().check_auto_resume(&state);
+                        if state.preferences().should_defer_scheduled_scans() {
+                            continue;
+                        }
                         let is_due = state.scheduler().is_due(Utc::now());
                         if is_due {
                             let st = Arc::clone(&state);

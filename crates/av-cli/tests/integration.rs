@@ -823,3 +823,71 @@ fn cli_v1_json_schema_version_and_sqlite_migration_contract()
 
     Ok(())
 }
+
+#[test]
+fn cli_diagnose_self_test_verifies_all_10_engine_and_vault_checks()
+-> Result<(), Box<dyn std::error::Error>> {
+    let work = tempfile::tempdir()?;
+    let vault = work.path().join("vault");
+
+    // 1. Healthy full self-test with workspace rules -> exit code 0 and 10/10 passed.
+    let out = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "diagnose",
+            "--rules",
+            &workspace_rules_dir().display().to_string(),
+            "--self-test",
+        ])
+        .output()?;
+    assert_eq!(out.status.code(), Some(0));
+    let json: Value = serde_json::from_slice(&out.stdout)?;
+    assert_eq!(json["schema_version"], 1);
+    assert_eq!(json["self_test"]["passed"], true);
+    assert_eq!(json["self_test"]["checks_passed"], 10);
+    assert_eq!(json["self_test"]["checks_total"], 10);
+
+    let checks = json["self_test"]["checks"]
+        .as_array()
+        .ok_or("missing self_test.checks array")?;
+    for expected_id in [
+        "yara_rules_loaded",
+        "eicar_signature_detection",
+        "clean_false_positive_guard",
+        "elf_wx_binary_parser",
+        "script_utf16le_deobfuscation",
+        "archive_anti_zip_bomb",
+        "sqlite_wal_mode",
+        "sqlite_schema_version",
+        "aead_quarantine_crypto",
+        "vault_acl_hardening",
+    ] {
+        assert!(
+            checks
+                .iter()
+                .any(|c| c["id"] == expected_id && c["passed"] == true),
+            "expected diagnostic check '{expected_id}' to pass"
+        );
+    }
+
+    // 2. Degraded self-test with an empty rules directory -> exit code 1 and passed == false.
+    let empty_rules = work.path().join("empty_rules");
+    fs::create_dir_all(&empty_rules)?;
+    let degraded = Command::new(av_cli_bin())
+        .args([
+            "--json",
+            "--quarantine-dir",
+            &vault.display().to_string(),
+            "diagnose",
+            "--rules",
+            &empty_rules.display().to_string(),
+            "--self-test",
+        ])
+        .output()?;
+    assert_eq!(degraded.status.code(), Some(1));
+    let deg_json: Value = serde_json::from_slice(&degraded.stdout)?;
+    assert_eq!(deg_json["self_test"]["passed"], false);
+    Ok(())
+}

@@ -103,6 +103,17 @@ try {
     $shortcut.Description = "Aegis Antivirus — Protección automática ligera y local"
     $shortcut.Save()
 
+    # Verificación post-instalación sin efectos secundarios (v1.2.0+)
+    $avCliPath = Join-Path $InstallDir "av-cli.exe"
+    $diagHelp = & $avCliPath diagnose --help 2>$null | Out-String
+    if ($diagHelp -match "--self-test") {
+        Write-Host "[Aegis Antivirus] Ejecutando autodiagnóstico de verificación..." -ForegroundColor Cyan
+        & $avCliPath --quarantine-dir $QuarantineDir diagnose --rules $RulesDir --self-test
+        if ($LASTEXITCODE -ne 0) {
+            throw "El autodiagnóstico post-instalación detectó un problema (código $LASTEXITCODE)."
+        }
+    }
+
     Write-Host ""
     Write-Host "================================================================" -ForegroundColor Green
     Write-Host "  Aegis Antivirus $Tag instalado correctamente" -ForegroundColor Green

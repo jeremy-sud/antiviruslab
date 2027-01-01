@@ -351,6 +351,9 @@ pub struct DiagnoseArgs {
     /// Directory containing `.yar`/`.yara` YARA-X signature files to validate.
     #[arg(long, env = "AEGIS_RULES_DIR", default_value = "rules")]
     pub rules: PathBuf,
+    /// Run the full in-memory self-diagnostic test suite (EICAR, FP guard, W+X ELF, scripts, zip-bomb, AEAD, WAL).
+    #[arg(long, default_value_t = false)]
+    pub self_test: bool,
 }
 
 /// Quarantine action record included in `scan` output when `--quarantine` is enabled.
@@ -549,6 +552,9 @@ pub struct DiagnoseOutput {
     pub trusted_signers: usize,
     /// Recent telemetry event count sampled from SQLite.
     pub recent_telemetry_count: usize,
+    /// Optional live self-diagnostic test suite report (populated when `--self-test` is passed).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub self_test: Option<av_core::SelfTestReport>,
 }
 
 /// Executes the `scan` subcommand and prints formatted human or JSON output.
@@ -1101,6 +1107,20 @@ pub fn run_diagnose(args: &DiagnoseArgs, quarantine_dir: &Path, json: bool) -> C
     let trusted_signers = manager.store().list_trusted_signers()?.len();
     let recent_telemetry = manager.recent_telemetry(100)?.len();
 
+    let rules_loaded = yara.rule_count();
+    let self_test = if args.self_test {
+        let started = std::time::Instant::now();
+        let engine = ScanEngine::new(yara, ScanConfig::default())?;
+        let mut checks = av_core::run_core_self_checks(&engine);
+        checks.extend(manager.run_vault_self_checks());
+        let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        Some(av_core::SelfTestReport::from_checks(checks, elapsed))
+    } else {
+        None
+    };
+
+    let all_passed = self_test.as_ref().is_none_or(|st| st.passed);
+
     let output = DiagnoseOutput {
         schema_version: CLI_JSON_SCHEMA_VERSION,
         version: env!("CARGO_PKG_VERSION").to_string(),
@@ -1110,13 +1130,14 @@ pub fn run_diagnose(args: &DiagnoseArgs, quarantine_dir: &Path, json: bool) -> C
         vault_disk_bytes: manager.vault_disk_usage_bytes(),
         sqlite_schema_version,
         rules_dir: args.rules.clone(),
-        rules_loaded: yara.rule_count(),
+        rules_loaded,
         vault_dir: manager.vault_dir().to_path_buf(),
         sqlite_journal_mode: journal_mode,
         active_quarantine_entries: active_entries,
         reputation_entries,
         trusted_signers,
         recent_telemetry_count: recent_telemetry,
+        self_test,
     };
 
     if json {
@@ -1144,9 +1165,26 @@ pub fn run_diagnose(args: &DiagnoseArgs, quarantine_dir: &Path, json: bool) -> C
             output.reputation_entries,
             output.recent_telemetry_count
         );
+        if let Some(ref st) = output.self_test {
+            println!(
+                "  Self-Test    : {}/{} passed ({} ms) [{}]",
+                st.checks_passed,
+                st.checks_total,
+                st.duration_ms,
+                if st.passed { "PASS" } else { "FAIL" }
+            );
+            for chk in &st.checks {
+                println!(
+                    "    [{}] {} — {}",
+                    if chk.passed { "OK" } else { "FAIL" },
+                    chk.id,
+                    chk.detail
+                );
+            }
+        }
     }
 
-    Ok(EXIT_CLEAN)
+    Ok(if all_passed { EXIT_CLEAN } else { 1 })
 }
 
 fn load_yara_rules(rules_dir: &Path) -> CliResult<YaraEngine> {

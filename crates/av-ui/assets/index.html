@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="es" data-theme="system">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -28,13 +28,13 @@
         </div>
 
         <nav class="tabs" aria-label="Menú principal">
-          <button class="tab active" data-view="home" type="button">Protección</button>
+          <button class="tab active" data-view="home" data-i18n="tab_home" type="button">Protección</button>
           <button class="tab" data-view="quarantine" type="button">
-            Cuarentena
+            <span data-i18n="tab_quarantine">Cuarentena</span>
             <span class="tab-badge hidden" id="nav-quarantine-badge">0</span>
           </button>
-          <button class="tab" data-view="activity" type="button">Historial</button>
-          <button class="tab" data-view="settings" type="button">Ajustes</button>
+          <button class="tab" data-view="activity" data-i18n="tab_activity" type="button">Historial</button>
+          <button class="tab" data-view="settings" data-i18n="tab_settings" type="button">Ajustes</button>
         </nav>
       </div>
     </header>
@@ -42,6 +42,15 @@
     <main class="container">
       <!-- VISTA 1: PROTECCIÓN (HOME) -->
       <section class="view active" id="view-home">
+        <!-- Bienvenida breve (solo primer arranque) -->
+        <div class="welcome-banner hidden" id="welcome-banner">
+          <div>
+            <strong data-i18n="welcome_title">¡Bienvenido a Aegis Antivirus!</strong>
+            <span data-i18n="welcome_desc">Tu protección automática ya está lista y funcionando 100% en tu equipo. Elige un modo abajo si quieres personalizarla.</span>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-dismiss-welcome" data-i18n="welcome_ok">Entendido</button>
+        </div>
+
         <div class="hero-card protected" id="hero-card">
           <div class="hero-top">
             <div class="hero-shield" id="hero-shield" aria-hidden="true">
@@ -55,18 +64,21 @@
               <p id="hero-subtitle">La protección automática revisa tus archivos nuevos en segundo plano sin ralentizar tu equipo.</p>
               <p class="hero-note hidden" id="hero-last-event"></p>
             </div>
-            <label class="switch-control" title="Activar o pausar la protección automática">
-              <input type="checkbox" id="home-protect-toggle" checked />
-              <span class="switch-track"><span class="switch-thumb"></span></span>
-              <span class="switch-label" id="home-protect-label">Activa</span>
-            </label>
+            <div class="hero-controls-right">
+              <label class="switch-control" title="Activar o pausar la protección automática">
+                <input type="checkbox" id="home-protect-toggle" checked />
+                <span class="switch-track"><span class="switch-thumb"></span></span>
+                <span class="switch-label" id="home-protect-label">Activa</span>
+              </label>
+              <button type="button" class="btn-text" id="btn-pause-15m" data-i18n="pause_15m">Pausar 15 min</button>
+            </div>
           </div>
 
           <div class="hero-actions">
-            <button type="button" class="btn btn-primary btn-lg" id="btn-quick-scan">
+            <button type="button" class="btn btn-primary btn-lg" id="btn-quick-scan" data-i18n="btn_quick_scan">
               Análisis rápido
             </button>
-            <button type="button" class="btn btn-secondary btn-lg" id="btn-toggle-custom-scan">
+            <button type="button" class="btn btn-secondary btn-lg" id="btn-toggle-custom-scan" data-i18n="btn_custom_scan">
               Analizar carpeta o archivo
             </button>
             <span class="hero-last-check" id="hero-last-check">Listo para revisar</span>
@@ -80,34 +92,54 @@
               placeholder="Escribe o pega la ruta de la carpeta o archivo a revisar"
               required
             />
-            <button type="submit" class="btn btn-primary" id="btn-custom-scan-submit">Analizar</button>
+            <button type="submit" class="btn btn-primary" id="btn-custom-scan-submit" data-i18n="btn_scan_go">Analizar</button>
           </form>
         </div>
 
-        <!-- Resultado inmediato de análisis (visible solo cuando hay un escaneo activo o terminado) -->
+        <!-- Selector de modo en 1 clic -->
+        <div class="mode-strip" id="mode-strip" role="group" aria-label="Modo de protección">
+          <button type="button" class="mode-card active" data-mode="balanced">
+            <div class="mode-title" data-i18n="mode_balanced">Equilibrado</div>
+            <div class="mode-desc" data-i18n="mode_balanced_desc">Uso diario · bajo consumo</div>
+          </button>
+          <button type="button" class="mode-card" data-mode="gaming">
+            <div class="mode-title" data-i18n="mode_gaming">Modo Juego</div>
+            <div class="mode-desc" data-i18n="mode_gaming_desc">Sin avisos ni interrupciones</div>
+          </button>
+          <button type="button" class="mode-card" data-mode="strict">
+            <div class="mode-title" data-i18n="mode_strict">Estricto</div>
+            <div class="mode-desc" data-i18n="mode_strict_desc">Máxima protección profunda</div>
+          </button>
+          <button type="button" class="mode-card" data-mode="battery_saver">
+            <div class="mode-title"><span data-i18n="mode_battery">Ahorro Batería</span> <span class="battery-pill hidden" id="battery-pill"></span></div>
+            <div class="mode-desc" data-i18n="mode_battery_desc">Ideal para portátiles</div>
+          </button>
+        </div>
+
+        <!-- Resultado inmediato de análisis -->
         <div class="card hidden" id="scan-feedback-card">
           <div class="card-head">
             <h2 id="scan-feedback-title">Resultado del análisis</h2>
-            <button type="button" class="btn-text" id="btn-close-scan-feedback">Ocultar</button>
+            <button type="button" class="btn-text" id="btn-close-scan-feedback" data-i18n="btn_hide">Ocultar</button>
           </div>
           <p class="feedback-summary" id="scan-feedback-summary"></p>
           <div class="simple-list" id="scan-feedback-list"></div>
         </div>
 
-        <!-- Consumo ligero (RAM, espacio y actividad) -->
+        <!-- Consumo ligero -->
         <div class="metrics-row">
           <div class="metric-card">
-            <div class="metric-label">Uso de memoria</div>
+            <div class="metric-label" data-i18n="metric_ram_label">Uso de memoria</div>
             <div class="metric-value" id="metric-ram">—</div>
-            <div class="metric-hint">Consumo ligero en segundo plano</div>
+            <div class="metric-hint" data-i18n="metric_ram_hint">Consumo ligero en segundo plano</div>
           </div>
           <div class="metric-card">
-            <div class="metric-label">Espacio usado</div>
+            <div class="metric-label" data-i18n="metric_disk_label">Espacio usado</div>
             <div class="metric-value" id="metric-disk">—</div>
             <div class="metric-hint" id="metric-disk-hint">Datos y cuarentena</div>
           </div>
           <div class="metric-card">
-            <div class="metric-label">Protección automática</div>
+            <div class="metric-label" data-i18n="metric_auto_label">Protección automática</div>
             <div class="metric-value" id="metric-folders">0 carpetas</div>
             <div class="metric-hint" id="metric-auto-stats">Revisando archivos nuevos</div>
           </div>
@@ -116,8 +148,8 @@
         <!-- Resumen rápido reciente -->
         <div class="card">
           <div class="card-head">
-            <h2>Actividad reciente</h2>
-            <button type="button" class="btn-text" data-jump="activity">Ver historial completo</button>
+            <h2 data-i18n="recent_title">Actividad reciente</h2>
+            <button type="button" class="btn-text" data-jump="activity" data-i18n="recent_all">Ver historial completo</button>
           </div>
           <div class="simple-list" id="home-recent-list"></div>
         </div>
@@ -128,12 +160,12 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>Archivos en Cuarentena</h2>
-              <p class="card-desc">Los archivos peligrosos se aíslan automáticamente aquí. No pueden ejecutarse ni dañar tu equipo.</p>
+              <h2 data-i18n="q_title">Archivos en Cuarentena</h2>
+              <p class="card-desc" data-i18n="q_desc">Los archivos peligrosos se aíslan automáticamente aquí. No pueden ejecutarse ni dañar tu equipo.</p>
             </div>
             <label class="check-inline">
               <input type="checkbox" id="quarantine-show-all" />
-              <span>Ver anteriores</span>
+              <span data-i18n="q_show_all">Ver anteriores</span>
             </label>
           </div>
           <div class="simple-list" id="quarantine-list"></div>
@@ -145,8 +177,8 @@
         <div class="card hidden" id="alerts-card">
           <div class="card-head">
             <div>
-              <h2>Avisos de seguridad del sistema</h2>
-              <p class="card-desc">Comportamientos sospechosos detectados automáticamente.</p>
+              <h2 data-i18n="alerts_title">Avisos de seguridad del sistema</h2>
+              <p class="card-desc" data-i18n="alerts_desc">Comportamientos sospechosos detectados automáticamente.</p>
             </div>
           </div>
           <div class="simple-list" id="alerts-list"></div>
@@ -155,8 +187,8 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>Historial de revisiones</h2>
-              <p class="card-desc">Últimos archivos revisados por Aegis de forma automática o manual.</p>
+              <h2 data-i18n="history_title">Historial de revisiones</h2>
+              <p class="card-desc" data-i18n="history_desc">Últimos archivos revisados por Aegis de forma automática o manual.</p>
             </div>
             <div class="toolbar">
               <select id="activity-filter" class="input input-compact" aria-label="Filtrar historial">
@@ -165,7 +197,7 @@
                 <option value="suspicious">Sospechosos</option>
                 <option value="clean">Seguros</option>
               </select>
-              <button type="button" class="btn btn-secondary btn-sm" id="btn-clean-history">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-clean-history" data-i18n="btn_clean_history">
                 Limpiar historial
               </button>
             </div>
@@ -177,11 +209,25 @@
       <!-- VISTA 4: AJUSTES -->
       <section class="view" id="view-settings">
         <div class="card">
-          <h2>Protección automática</h2>
+          <div class="card-head">
+            <div>
+              <h2 data-i18n="diag_title">Comprobar que el antivirus funciona</h2>
+              <p class="card-desc" data-i18n="diag_desc">Ejecuta una prueba segura interna (sin tocar tus archivos) para verificar detección, cifrado y base de datos.</p>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-run-selftest" data-i18n="btn_run_selftest">
+              Comprobar ahora
+            </button>
+          </div>
+          <div class="resource-summary hidden" id="selftest-summary"></div>
+          <div class="simple-list hidden" id="selftest-list"></div>
+        </div>
+
+        <div class="card">
+          <h2 data-i18n="set_prot_title">Protección automática</h2>
           <div class="setting-row">
             <div>
-              <div class="setting-title">Protección en tiempo real</div>
-              <div class="setting-desc">Vigila automáticamente tus carpetas para detectar amenazas apenas llegan.</div>
+              <div class="setting-title" data-i18n="set_rt_title">Protección en tiempo real</div>
+              <div class="setting-desc" data-i18n="set_rt_desc">Vigila automáticamente tus carpetas para detectar amenazas apenas llegan.</div>
             </div>
             <label class="switch-control">
               <input type="checkbox" id="setting-protect-toggle" checked />
@@ -191,8 +237,8 @@
 
           <div class="setting-row">
             <div>
-              <div class="setting-title">Aislar amenazas automáticamente</div>
-              <div class="setting-desc">Envía los archivos maliciosos a Cuarentena al instante sin interrumpirte.</div>
+              <div class="setting-title" data-i18n="set_aq_title">Aislar amenazas automáticamente</div>
+              <div class="setting-desc" data-i18n="set_aq_desc">Envía los archivos maliciosos a Cuarentena al instante sin interrumpirte.</div>
             </div>
             <label class="switch-control">
               <input type="checkbox" id="setting-quarantine-toggle" checked />
@@ -202,18 +248,61 @@
         </div>
 
         <div class="card">
+          <h2 data-i18n="set_desktop_title">Apariencia y escritorio</h2>
+          <div class="setting-row">
+            <div>
+              <div class="setting-title" data-i18n="set_theme_title">Tema e idioma</div>
+              <div class="setting-desc" data-i18n="set_theme_desc">Elige cómo prefieres ver la interfaz.</div>
+            </div>
+            <div class="toolbar">
+              <select id="pref-theme-select" class="input input-compact" aria-label="Tema">
+                <option value="system">Automático</option>
+                <option value="dark">Oscuro</option>
+                <option value="light">Claro</option>
+              </select>
+              <select id="pref-lang-select" class="input input-compact" aria-label="Idioma">
+                <option value="es">Español</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title" data-i18n="set_notif_title">Notificaciones de escritorio</div>
+              <div class="setting-desc" data-i18n="set_notif_desc">Muestra un aviso discreto cuando se bloquea una amenaza (se silencia en Modo Juego).</div>
+            </div>
+            <label class="switch-control">
+              <input type="checkbox" id="pref-notif-toggle" checked />
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+
+          <div class="setting-row">
+            <div>
+              <div class="setting-title" data-i18n="set_autostart_title">Iniciar con mi sesión</div>
+              <div class="setting-desc" data-i18n="set_autostart_desc">Activa la protección automáticamente al encender tu equipo.</div>
+            </div>
+            <label class="switch-control">
+              <input type="checkbox" id="pref-autostart-toggle" />
+              <span class="switch-track"><span class="switch-thumb"></span></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="card">
           <div class="card-head">
             <div>
-              <h2>Análisis automático programado</h2>
-              <p class="card-desc">Revisa tus carpetas de forma periódica sin interrumpir tu trabajo.</p>
+              <h2 data-i18n="sched_title">Análisis automático programado</h2>
+              <p class="card-desc" data-i18n="sched_desc">Revisa tus carpetas de forma periódica sin interrumpir tu trabajo.</p>
             </div>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-run-schedule-now">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-run-schedule-now" data-i18n="btn_run_now">
               Ejecutar ahora
             </button>
           </div>
           <div class="setting-row">
             <div>
-              <div class="setting-title">Revisiones periódicas automáticas</div>
+              <div class="setting-title" data-i18n="sched_periodic_title">Revisiones periódicas automáticas</div>
               <div class="setting-desc" id="schedule-status-desc">Calculando próxima revisión…</div>
             </div>
             <label class="switch-control">
@@ -236,13 +325,13 @@
               value="3"
               title="Hora aproximada (UTC, 0-23)"
             />
-            <button type="submit" class="btn btn-secondary btn-sm">Guardar horario</button>
+            <button type="submit" class="btn btn-secondary btn-sm" data-i18n="btn_save_schedule">Guardar horario</button>
           </form>
         </div>
 
         <div class="card">
-          <h2>Carpetas protegidas automáticamente</h2>
-          <p class="card-desc">Aegis revisa automáticamente los archivos que se guarden en estas carpetas y las incluye en el Análisis rápido.</p>
+          <h2 data-i18n="folders_title">Carpetas protegidas automáticamente</h2>
+          <p class="card-desc" data-i18n="folders_desc">Aegis revisa automáticamente los archivos que se guarden en estas carpetas y las incluye en el Análisis rápido.</p>
           <div class="simple-list" id="watched-folders-list"></div>
           <form id="add-folder-form" class="inline-form">
             <input
@@ -252,26 +341,26 @@
               placeholder="Añadir ruta de carpeta (ej. /home/usuario/Descargas)"
               required
             />
-            <button type="submit" class="btn btn-secondary">Añadir carpeta</button>
+            <button type="submit" class="btn btn-secondary" data-i18n="btn_add_folder">Añadir carpeta</button>
           </form>
         </div>
 
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>Memoria y espacio en disco</h2>
-              <p class="card-desc">Aegis limpia su historial automáticamente para ocupar muy pocos recursos.</p>
+              <h2 data-i18n="res_title">Memoria y espacio en disco</h2>
+              <p class="card-desc" data-i18n="res_desc">Aegis limpia su historial automáticamente para ocupar muy pocos recursos.</p>
             </div>
-            <button type="button" class="btn btn-secondary" id="btn-compact-now">
+            <button type="button" class="btn btn-secondary" id="btn-compact-now" data-i18n="btn_compact">
               Liberar espacio ahora
             </button>
           </div>
           <div class="resource-summary" id="settings-resource-summary">Calculando uso actual…</div>
         </div>
 
-        <!-- Opciones avanzadas ocultas por defecto para no abrumar al usuario -->
+        <!-- Opciones avanzadas ocultas por defecto -->
         <details class="advanced-box">
-          <summary>Opciones avanzadas (para usuarios técnicos)</summary>
+          <summary data-i18n="adv_summary">Opciones avanzadas (para usuarios técnicos)</summary>
           <div class="advanced-body">
             <div class="adv-section">
               <div class="card-head">

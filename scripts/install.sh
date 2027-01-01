@@ -9,7 +9,7 @@ set -euo pipefail
 #   curl -fsSL https://raw.githubusercontent.com/jeremy-sud/antiviruslab/main/scripts/install.sh | bash
 #
 # Variables opcionales:
-#   AEGIS_VERSION=v1.0.0       (por defecto: última versión publicada)
+#   AEGIS_VERSION=v1.2.0       (por defecto: última versión publicada)
 #   AEGIS_INSTALL_DIR=...      (por defecto: ~/.local/bin o /usr/local/bin si eres root)
 #   AEGIS_DATA_DIR=...         (por defecto: ~/.local/share/aegis o /var/lib/aegis si eres root)
 
@@ -45,7 +45,7 @@ else
   TAG="${EFFECTIVE_URL##*/}"
   if [[ -z "${TAG}" || "${TAG}" == "latest" ]]; then
     echo "Error: no se encontró ninguna release publicada en ${BASE_URL}." >&2
-    echo "Publica primero un tag (ej. v1.0.0) o indica AEGIS_VERSION=v1.0.0." >&2
+    echo "Publica primero un tag (ej. v1.2.0) o indica AEGIS_VERSION=v1.2.0." >&2
     exit 1
   fi
 fi
@@ -116,6 +116,13 @@ Exec=${BIN_DIR}/aegis-antivirus
 Terminal=false
 Categories=System;Security;Utility;
 EOF
+fi
+
+# Verificación post-instalación sin efectos secundarios (v1.2.0+)
+DIAG_HELP="$("${BIN_DIR}/av-cli" diagnose --help 2>/dev/null || true)"
+if [[ "${DIAG_HELP}" == *"--self-test"* ]]; then
+  echo "[Aegis Antivirus] Ejecutando autodiagnóstico de verificación..."
+  "${BIN_DIR}/av-cli" --quarantine-dir "${QUARANTINE_DIR}" diagnose --rules "${RULES_DIR}" --self-test
 fi
 
 echo ""
